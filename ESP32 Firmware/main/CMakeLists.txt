@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "camera.c"
+        "wifi.c"
+        "tcp_client.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        esp32-camera
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_timer
+        nvs_flash
+        lwip
+)

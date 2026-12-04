@@ -1,0 +1,38 @@
+# ESP-IDF build outputs and downloaded components
+/ESP32 Firmware/build/
+/ESP32 Firmware/managed_components/
+/ESP32 Firmware/sdkconfig
+/ESP32 Firmware/sdkconfig.old
+/ESP32 Firmware/main/local_config.h
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Python bytecode and test/tool caches
+# Model weights (*.pt) and Python Application/Testing are intentionally kept.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+runs/
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs, temporary files, and editor swap files
+*.log
+*.tmp
+*.swp
+*~
