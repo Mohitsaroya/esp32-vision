@@ -19,12 +19,12 @@ from models import DepthEstimator, Detection, Detector, iou
 from movement import PoseMovementTracker
 
 
-_CLASS_COLORS: dict[tuple[str, int], tuple[int, int, int]] = {}
+_CLASS_COLORS: dict[str, tuple[int, int, int]] = {}
 _USED_CLASS_COLORS: set[tuple[int, int, int]] = set()
 
 
-def class_color(model_name: str, class_id: int) -> tuple[int, int, int]:
-    key = (model_name, class_id)
+def class_color(class_name: str) -> tuple[int, int, int]:
+    key = class_name
     if key not in _CLASS_COLORS:
         index = len(_CLASS_COLORS)
         saturation_levels = (255, 195, 230, 165, 215, 180, 240, 205)
@@ -263,7 +263,7 @@ def draw_detections(frame, detections, pose_result=None):
     person_number = 0
     for detection in detections:
         x1, y1, x2, y2 = detection.box
-        color = class_color(detection.model_name, detection.class_id)
+        color = class_color(detection.label)
         if detection.trajectory and len(detection.trajectory) > 1:
             path = np.asarray(detection.trajectory, dtype=np.int32).reshape(-1, 1, 2)
             cv2.polylines(frame, [path], False, color, 2, cv2.LINE_AA)
@@ -273,11 +273,7 @@ def draw_detections(frame, detections, pose_result=None):
             person_number += 1
             name = f"P{person_number}/{person_count} {detection.movement}"
         else:
-            name = (
-                detection.label
-                if detection.label == detection.model_name
-                else f"{detection.model_name}:{detection.label}"
-            )
+            name = detection.label
         text = name
         if detection.show_conf:
             text += f" {detection.conf:.0%}"
@@ -348,10 +344,10 @@ def draw_hud(
         1,
     )
     y += 18
-    for detector in detectors:
+    for detector_index, detector in enumerate(detectors, start=1):
         cv2.putText(
             frame,
-            f"{detector.cfg.name}: {detector.last_ms:.0f} ms",
+            f"Detector {detector_index}: {detector.last_ms:.0f} ms",
             (10, y),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.45,

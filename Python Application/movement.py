@@ -576,7 +576,6 @@ class PoseMovementTracker:
                     label="person",
                     class_id=0,
                     conf=pose["conf"],
-                    model_name="pose",
                     track_id=track_id,
                     movement=movement,
                     keypoints=pose["keypoints"],

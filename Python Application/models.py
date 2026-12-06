@@ -13,7 +13,6 @@ class Detection:
     label: str
     class_id: int
     conf: float
-    model_name: str
     show_conf: bool = True
     depth: float | None = None
     track_id: int | None = None
@@ -109,7 +108,7 @@ class DepthSmoother:
 class Detector:
     def __init__(self, cfg: ModelConfig):
         self.cfg = cfg
-        print(f"Loading '{cfg.name}' from {cfg.path}...")
+        print(f"Loading model from {cfg.path}...")
         self.model = YOLO(cfg.path)
         self.names = self.model.names
         self.last_ms = 0.0
@@ -118,7 +117,7 @@ class Detector:
         self.smoother = (
             DepthSmoother(alpha=cfg.smooth_alpha) if cfg.smooth_alpha > 0 else None
         )
-        print(f"'{cfg.name}' loaded.")
+        print("Model loaded.")
 
     def reset(self):
         self.cache = []
@@ -173,7 +172,6 @@ class Detector:
                     label=str(self.names.get(class_id, class_id)),
                     class_id=int(class_id),
                     conf=float(confidence),
-                    model_name=self.cfg.name,
                     show_conf=self.cfg.show_conf,
                 )
             )

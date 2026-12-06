@@ -10,6 +10,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
+from config import ModelConfig
 from models import Detection, smooth_box
 from stream import (
     _format_depth_label,
@@ -21,6 +22,10 @@ from stream import (
 
 
 class DetectionRenderingTests(unittest.TestCase):
+    def test_model_config_does_not_require_a_name(self):
+        config = ModelConfig(path="objects.pt")
+        self.assertEqual(config.path, "objects.pt")
+
     def test_depth_under_one_meter_uses_threshold_label(self):
         self.assertEqual(_format_depth_label(0.82), "D under 1 m")
 
@@ -34,7 +39,6 @@ class DetectionRenderingTests(unittest.TestCase):
             label="person",
             class_id=0,
             conf=0.8,
-            model_name="object",
         )
         self.assertTrue(
             is_duplicate_person_detection(detection, [(89, 60, 566, 397)])
@@ -46,7 +50,6 @@ class DetectionRenderingTests(unittest.TestCase):
             label="person",
             class_id=0,
             conf=0.8,
-            model_name="object",
         )
         self.assertFalse(is_duplicate_person_detection(detection, []))
 
@@ -56,7 +59,6 @@ class DetectionRenderingTests(unittest.TestCase):
             label="chair",
             class_id=2,
             conf=0.8,
-            model_name="object",
         )
         self.assertFalse(
             is_duplicate_person_detection(detection, [(89, 60, 566, 397)])
@@ -77,7 +79,6 @@ class DetectionRenderingTests(unittest.TestCase):
             label="person",
             class_id=0,
             conf=0.9,
-            model_name="pose",
             track_id=1,
             movement="locomotion",
             travel_px=18.0,
@@ -85,6 +86,16 @@ class DetectionRenderingTests(unittest.TestCase):
         )
         draw_detections(frame, [detection])
         self.assertGreater(np.count_nonzero(frame), 0)
+
+    def test_renders_class_label_without_model_prefix(self):
+        frame = np.zeros((120, 120, 3), dtype=np.uint8)
+        detection = Detection((10, 10, 100, 100), "chair", 2, 0.8)
+
+        with patch("stream.cv2.putText") as put_text:
+            draw_detections(frame, [detection])
+
+        labels = [call.args[1] for call in put_text.call_args_list]
+        self.assertIn("chair 80%", labels)
 
     def test_person_labels_number_only_people_in_the_current_frame(self):
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
@@ -135,13 +146,16 @@ class DetectionRenderingTests(unittest.TestCase):
         self.assertFalse(pose_result.plot_options["boxes"])
         self.assertFalse(pose_result.plot_options["labels"])
 
-    def test_class_colors_are_unique_across_365_classes_and_models(self):
+    def test_class_colors_are_unique_across_365_classes(self):
         colors = {
-            class_color("color-test-model", class_id)
+            class_color(f"color-test-class-{class_id}")
             for class_id in range(365)
         }
-        colors.add(class_color("another-color-test-model", 0))
-        self.assertEqual(len(colors), 366)
+        self.assertEqual(len(colors), 365)
+        self.assertEqual(
+            class_color("color-test-class-0"),
+            class_color("color-test-class-0"),
+        )
 
     def test_pipeline_keeps_only_the_pose_box_for_a_detected_person(self):
         object_person = Detection(
@@ -149,14 +163,12 @@ class DetectionRenderingTests(unittest.TestCase):
             label="person",
             class_id=0,
             conf=0.8,
-            model_name="object",
         )
         pose_person = Detection(
             box=(89, 60, 566, 397),
             label="person",
             class_id=0,
             conf=0.9,
-            model_name="pose",
             track_id=1,
         )
 
@@ -190,9 +202,9 @@ class DetectionRenderingTests(unittest.TestCase):
 
     def test_pipeline_uses_inclusive_sixty_percent_confidence_cutoff(self):
         detections_to_return = [
-            Detection((10, 10, 50, 80), "cup", 7, 0.59, "object"),
-            Detection((60, 10, 100, 80), "cup", 7, 0.60, "object"),
-            Detection((110, 10, 150, 80), "cup", 7, 0.61, "object"),
+            Detection((10, 10, 50, 80), "cup", 7, 0.59),
+            Detection((60, 10, 100, 80), "cup", 7, 0.60),
+            Detection((110, 10, 150, 80), "cup", 7, 0.61),
         ]
 
         class FakeDetector:

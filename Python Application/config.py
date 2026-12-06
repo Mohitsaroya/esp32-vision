@@ -28,7 +28,6 @@ DEPTH_PERCENTILE = 5.0
 
 @dataclass
 class ModelConfig:
-    name: str
     path: str
     conf: float = 0.25
     imgsz: int = DEFAULT_IMGSZ
@@ -58,5 +57,5 @@ POSE_CHANGE_THRESHOLD = 0.08
 CAMERA_MOTION_THRESHOLD_PX = 10.0
 
 MODELS = [
-    ModelConfig(name="objects", path="365_objects_model.pt", conf=0.3, smooth_alpha=0.15, show_depth=False)
+    ModelConfig(path="365_objects_model.pt", conf=0.3, smooth_alpha=0.15, show_depth=True)
 ]

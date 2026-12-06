@@ -36,3 +36,4 @@ Desktop.ini
 *.tmp
 *.swp
 *~
+ESP32 Firmware/main/local_config.h.example
