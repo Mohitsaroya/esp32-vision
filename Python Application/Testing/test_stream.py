@@ -16,12 +16,27 @@ from stream import (
     _format_depth_label,
     class_color,
     draw_detections,
+    fit_frame_to_window,
     is_duplicate_person_detection,
     process_frame,
 )
 
 
 class DetectionRenderingTests(unittest.TestCase):
+    def test_fit_frame_to_fullscreen_preserves_aspect_ratio_with_bars(self):
+        frame = np.full((480, 640, 3), 100, dtype=np.uint8)
+
+        fitted = fit_frame_to_window(frame, 1920, 1080)
+
+        self.assertEqual(fitted.shape, (1080, 1920, 3))
+        self.assertTrue(np.all(fitted[:, :240] == 0))
+        self.assertTrue(np.all(fitted[:, 240:1680] == 100))
+        self.assertTrue(np.all(fitted[:, 1680:] == 0))
+
+    def test_fit_frame_to_window_uses_frame_when_size_is_unavailable(self):
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        self.assertIs(fit_frame_to_window(frame, 0, 0), frame)
+
     def test_model_config_does_not_require_a_name(self):
         config = ModelConfig(path="objects.pt")
         self.assertEqual(config.path, "objects.pt")

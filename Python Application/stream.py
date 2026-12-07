@@ -382,6 +382,30 @@ def configure_connection(conn):
     conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
 
+def fit_frame_to_window(frame, window_width, window_height):
+    frame_height, frame_width = frame.shape[:2]
+    if window_width <= 0 or window_height <= 0:
+        return frame
+
+    scale = min(window_width / frame_width, window_height / frame_height)
+    width = max(1, round(frame_width * scale))
+    height = max(1, round(frame_height * scale))
+    if width == frame_width and height == frame_height:
+        resized = frame
+    else:
+        interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+        resized = cv2.resize(frame, (width, height), interpolation=interpolation)
+
+    canvas = np.zeros(
+        (window_height, window_width) + frame.shape[2:],
+        dtype=frame.dtype,
+    )
+    x = (window_width - width) // 2
+    y = (window_height - height) // 2
+    canvas[y:y + height, x:x + width] = resized
+    return canvas
+
+
 def run_stream(
     receiver,
     detectors,
@@ -404,6 +428,8 @@ def run_stream(
     display_fps = 0.0
     last_time = time.perf_counter()
     try:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+
         while True:
             frame, last_id = receiver.get_new_frame(last_id, timeout=0.1)
 
@@ -445,7 +471,11 @@ def run_stream(
                     depth_estimator,
                     receiver,
                 )
-            cv2.imshow(window_name, frame)
+            _, _, window_width, window_height = cv2.getWindowImageRect(window_name)
+            cv2.imshow(
+                window_name,
+                fit_frame_to_window(frame, window_width, window_height),
+            )
 
             frame_count += 1
             if DEBUG and frame_count % 100 == 0:

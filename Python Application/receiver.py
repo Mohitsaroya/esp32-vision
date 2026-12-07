@@ -110,6 +110,7 @@ class FrameReceiver:
                     continue
 
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
+                frame = cv2.flip(frame, 1)
 
                 with self.cond:
                     self.frame = frame

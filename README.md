@@ -126,9 +126,13 @@ hard-code a machine-specific path.
    automatic download mode does not start, use the board's IO0/BOOT and reset
    buttons to enter flashing mode (or hold GPIO0 to GND while resetting).
 5. From the `ESP32 Firmware` folder, configure the target and open the
-   configuration menu. Make sure PSRAM is enabled for your board, then build
-   and flash. Replace `COM5` with the serial port shown by your operating
-   system:
+   configuration menu. In `Component config` → `ESP PSRAM`, enable support for
+   external SPI RAM. The firmware requires PSRAM for camera frames; if it is
+   disabled, startup logs `PSRAM unavailable` and exits before Wi-Fi, camera,
+   or image transmission starts. Also check `Serial flasher config` → `Flash size`
+   matches your module (the tested board reports 4 MB). Save the configuration,
+   then build and flash. Replace `COM5` with the serial port shown by your
+   operating system:
 
    ```sh
    idf.py set-target esp32
@@ -142,9 +146,8 @@ hard-code a machine-specific path.
 
 No `sdkconfig` is included in the repository. ESP-IDF creates a local
 configuration when you configure the target and open `menuconfig`; it is
-ignored by Git. Enable PSRAM for your board, because the firmware exits during
-startup if PSRAM is unavailable. ESP-IDF restores ignored build output and
-downloaded `managed_components` during the next build.
+ignored by Git. ESP-IDF restores ignored build output and downloaded
+`managed_components` during the next build.
 
 ## Python application
 
