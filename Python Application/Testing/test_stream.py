@@ -215,11 +215,11 @@ class DetectionRenderingTests(unittest.TestCase):
         )
         self.assertEqual(detections, [pose_person])
 
-    def test_pipeline_uses_inclusive_sixty_percent_confidence_cutoff(self):
+    def test_pipeline_uses_inclusive_fifty_percent_confidence_cutoff(self):
         detections_to_return = [
-            Detection((10, 10, 50, 80), "cup", 7, 0.59),
-            Detection((60, 10, 100, 80), "cup", 7, 0.60),
-            Detection((110, 10, 150, 80), "cup", 7, 0.61),
+            Detection((10, 10, 50, 80), "cup", 7, 0.49),
+            Detection((60, 10, 100, 80), "cup", 7, 0.50),
+            Detection((110, 10, 150, 80), "cup", 7, 0.51),
         ]
 
         class FakeDetector:
@@ -248,7 +248,7 @@ class DetectionRenderingTests(unittest.TestCase):
             FakeDepthEstimator(),
             None,
         )
-        self.assertEqual([d.conf for d in visible], [0.60, 0.61])
+        self.assertEqual([d.conf for d in visible], [0.50, 0.51])
 
 
 if __name__ == "__main__":
