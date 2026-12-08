@@ -347,3 +347,16 @@ absolute path to `Testing`, for example:
 ```powershell
 python -m unittest discover -s "C:\path\to\depth\Python Application\Testing" -p "test_*.py"
 ```
+
+To verify the application's 100% statement-coverage requirement, install
+Coverage.py in the active environment and run these commands from the
+`Python Application` folder:
+
+```powershell
+python -m pip install coverage
+python -m coverage run --rcfile=.coveragerc -m unittest discover -s Testing -p "test_*.py"
+python -m coverage report --rcfile=.coveragerc
+```
+
+The coverage configuration limits measurement to the six application modules
+and fails the report if coverage drops below 100%.

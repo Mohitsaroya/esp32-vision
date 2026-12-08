@@ -1,6 +1,8 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -12,6 +14,9 @@ from movement import (
     MovementHysteresis,
     PoseMovementTracker,
     PoseSample,
+    _body_root,
+    _body_scale,
+    _pose_change,
     _matching_person_mask,
     classify_movement,
 )
@@ -62,6 +67,38 @@ def make_history(kind):
             )
         )
     return history
+
+
+class Tensor:
+    def __init__(self, value):
+        self.value = np.asarray(value)
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.value
+
+
+class Boxes:
+    def __init__(self, boxes, confidences=None, classes=None):
+        self.xyxy = Tensor(boxes)
+        self.conf = Tensor(confidences if confidences is not None else [])
+        self.cls = Tensor(classes if classes is not None else [])
+
+    def __len__(self):
+        return len(self.xyxy.value)
+
+
+class FakeModel:
+    def __init__(self, names=None, result=None):
+        self.names = names or {}
+        self.result = result
+        self.predict_calls = []
+
+    def predict(self, *args, **kwargs):
+        self.predict_calls.append((args, kwargs))
+        return [self.result]
 
 
 class MovementClassificationTests(unittest.TestCase):
@@ -170,6 +207,246 @@ class MovementClassificationTests(unittest.TestCase):
         )
         self.assertEqual(track["travel_px"], 0.0)
         self.assertEqual(track["trajectory"], [(140.0, 100.0)])
+
+    def test_pose_helpers_handle_visible_landmarks_and_fallbacks(self):
+        points = np.zeros((17, 3), dtype=np.float32)
+        self.assertEqual(_body_root(points, (10, 20, 30, 60)), (20.0, 40.0))
+        points[5] = (10, 20, 0.9)
+        points[6] = (30, 20, 0.9)
+        self.assertEqual(_body_root(points, (10, 20, 30, 60)), (20.0, 20.0))
+        points[11] = (10, 40, 0.9)
+        points[12] = (30, 40, 0.9)
+        self.assertEqual(_body_root(points, (10, 20, 30, 60)), (20.0, 40.0))
+        self.assertEqual(_body_scale(points, (10, 20, 30, 60)), 20.0)
+        self.assertEqual(_body_scale(np.zeros((17, 3)), (0, 0, 20, 40)), 14.0)
+
+    def test_pose_change_ignores_shape_mismatch_and_unobservable_regions(self):
+        history = make_history("stationary")[:2]
+        history[0].keypoints = np.zeros((16, 3), dtype=np.float32)
+        self.assertIsNone(_pose_change(history))
+        history[0].keypoints = np.zeros((17, 3), dtype=np.float32)
+        history[1].keypoints = np.zeros((17, 3), dtype=np.float32)
+        self.assertIsNone(_pose_change(history))
+
+    def test_movement_requires_elapsed_time_and_classifies_unreliable_posture(self):
+        quick = make_history("locomotion")
+        for sample in quick:
+            sample.timestamp = 0.01
+        self.assertEqual(classify_movement(quick), "indeterminate")
+
+        history = make_history("uncertain-camera")
+        history[-1].keypoints[[7, 9], 0] += 30.0
+        self.assertEqual(classify_movement(history), "postural")
+
+    def test_depth_change_requires_both_depth_and_box_scale_evidence(self):
+        history = make_history("depth")
+        history[-1].box = (50, 20, 150, 20 + 160)
+        self.assertEqual(classify_movement(history), "stationary")
+
+    def test_matching_mask_rejects_empty_or_mismatched_lists(self):
+        self.assertIsNone(_matching_person_mask((0, 0, 10, 10), [], []))
+        with self.assertRaises(ValueError):
+            _matching_person_mask((0, 0, 10, 10), [(0, 0, 10, 10)], [])
+
+    def test_tracker_initialization_warmup_and_reset(self):
+        pose_model = FakeModel()
+        segment_model = FakeModel(names={2: "person"})
+        with patch("movement.YOLO", side_effect=[pose_model, segment_model]):
+            tracker = PoseMovementTracker("pose.pt", "segment.pt")
+        self.assertEqual(tracker.person_class_id, 2)
+        tracker.warmup()
+        self.assertEqual(len(pose_model.predict_calls), 1)
+        self.assertEqual(len(segment_model.predict_calls), 1)
+        tracker.last_result = object()
+        tracker.previous_gray = np.ones((2, 2), dtype=np.uint8)
+        tracker.tracks[1] = {}
+        tracker.reset()
+        self.assertIsNone(tracker.last_result)
+        self.assertIsNone(tracker.previous_gray)
+        self.assertEqual(tracker.tracks, {})
+        self.assertEqual(tracker.next_track_id, 1)
+
+    def test_tracker_rejects_segmentation_model_without_person_class(self):
+        with patch("movement.YOLO", side_effect=[FakeModel(), FakeModel(names={})]):
+            with self.assertRaisesRegex(ValueError, "No 'person' class"):
+                PoseMovementTracker("pose.pt", "segment.pt")
+
+    def test_camera_transform_falls_back_when_tracking_is_unreliable(self):
+        tracker = PoseMovementTracker.__new__(PoseMovementTracker)
+        tracker.previous_gray = None
+        tracker.tracks = {}
+        identity, reliable = tracker._camera_transform(np.zeros((20, 20)))
+        np.testing.assert_array_equal(identity, np.eye(2, 3, dtype=np.float32))
+        self.assertFalse(reliable)
+
+        tracker.previous_gray = np.zeros((20, 20), dtype=np.uint8)
+        identity = np.eye(2, 3, dtype=np.float32)
+
+        with patch("movement.cv2.goodFeaturesToTrack", return_value=None):
+            transform, reliable = tracker._camera_transform(tracker.previous_gray)
+        np.testing.assert_array_equal(transform, identity)
+        self.assertFalse(reliable)
+
+        points = np.arange(12, dtype=np.float32).reshape(6, 1, 2)
+        with patch(
+            "movement.cv2.goodFeaturesToTrack",
+            return_value=points[:5],
+        ):
+            _, reliable = tracker._camera_transform(tracker.previous_gray)
+        self.assertFalse(reliable)
+
+        tracker.tracks = {1: {"box": (1, 2, 5, 6)}}
+        with patch("movement.cv2.rectangle", wraps=__import__("cv2").rectangle) as rect, patch(
+            "movement.cv2.goodFeaturesToTrack", return_value=points
+        ), patch(
+            "movement.cv2.calcOpticalFlowPyrLK",
+            return_value=(points, np.zeros((6, 1), dtype=np.uint8), None),
+        ):
+            _, reliable = tracker._camera_transform(tracker.previous_gray)
+        rect.assert_called_once()
+        self.assertFalse(reliable)
+        tracker.tracks = {}
+
+        with patch("movement.cv2.goodFeaturesToTrack", return_value=points), patch(
+            "movement.cv2.calcOpticalFlowPyrLK",
+            return_value=(None, None, None),
+        ):
+            _, reliable = tracker._camera_transform(tracker.previous_gray)
+        self.assertFalse(reliable)
+
+        with patch("movement.cv2.goodFeaturesToTrack", return_value=points), patch(
+            "movement.cv2.calcOpticalFlowPyrLK",
+            return_value=(points + 1, np.ones((6, 1), dtype=np.uint8), None),
+        ), patch(
+            "movement.cv2.estimateAffinePartial2D",
+            return_value=(np.eye(2, 3), np.array([[1], [1], [1], [0], [0], [0]])),
+        ):
+            _, reliable = tracker._camera_transform(tracker.previous_gray)
+        self.assertFalse(reliable)
+
+        with patch("movement.cv2.goodFeaturesToTrack", return_value=points), patch(
+            "movement.cv2.calcOpticalFlowPyrLK",
+            return_value=(points, np.ones((6, 1), dtype=np.uint8), None),
+        ), patch("movement.cv2.estimateAffinePartial2D", return_value=(None, None)):
+            _, reliable = tracker._camera_transform(tracker.previous_gray)
+        self.assertFalse(reliable)
+
+        transform = np.array([[1, 0, 2], [0, 1, 3]], dtype=np.float64)
+        with patch("movement.cv2.goodFeaturesToTrack", return_value=points), patch(
+            "movement.cv2.calcOpticalFlowPyrLK",
+            return_value=(points + 1, np.ones((6, 1), dtype=np.uint8), None),
+        ), patch(
+            "movement.cv2.estimateAffinePartial2D",
+            return_value=(transform, np.ones((6, 1), dtype=np.uint8)),
+        ):
+            actual, reliable = tracker._camera_transform(tracker.previous_gray)
+        self.assertTrue(reliable)
+        self.assertEqual(actual.dtype, np.float32)
+
+    def test_tracker_run_creates_matches_and_expires_tracks(self):
+        points = np.zeros((17, 3), dtype=np.float32)
+        points[:, 0] = 50
+        points[:, 1] = 50
+        points[:, 2] = 0.9
+        pose_result = SimpleNamespace(
+            boxes=Boxes([[10, 10, 90, 90]], [0.9], [0]),
+            keypoints=SimpleNamespace(data=Tensor([points])),
+        )
+        segmentation_result = SimpleNamespace(
+            boxes=Boxes([[0, 0, 5, 5], [10, 10, 90, 90]], [0.9, 0.9], [3, 2]),
+            masks=SimpleNamespace(
+                data=Tensor([np.zeros((20, 20)), np.ones((20, 20))])
+            ),
+        )
+        pose_model = FakeModel(result=pose_result)
+        segment_model = FakeModel(names={2: "person"}, result=segmentation_result)
+        with patch("movement.YOLO", side_effect=[pose_model, segment_model]):
+            tracker = PoseMovementTracker("pose.pt", "segment.pt")
+
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        depth = np.full((20, 20), 2.0, dtype=np.float32)
+        with patch.object(
+            tracker,
+            "_camera_transform",
+            return_value=(np.eye(2, 3, dtype=np.float32), False),
+        ):
+            first = tracker.run(frame, depth)
+            self.assertEqual(len(first), 1)
+            self.assertEqual(first[0].track_id, 1)
+            self.assertEqual(first[0].depth, 2.0)
+
+            with patch("movement.MOVEMENT_WINDOW_S", -1):
+                second = tracker.run(frame, depth)
+            self.assertEqual(second[0].track_id, 1)
+            self.assertEqual(second[0].movement, "indeterminate")
+            self.assertEqual(tracker.tracks[1]["missed"], 0)
+            with patch("movement.MOVEMENT_WINDOW_S", -1):
+                tracker.run(frame, depth)
+            self.assertEqual(len(tracker.tracks[1]["history"]), 2)
+
+            pose_model.result = SimpleNamespace(boxes=None, keypoints=None)
+            for _ in range(11):
+                tracker.run(frame, depth)
+        self.assertEqual(tracker.tracks, {})
+
+    def test_tracker_handles_empty_or_invalid_pose_results(self):
+        empty_result = SimpleNamespace(boxes=None, keypoints=None)
+        pose_model = FakeModel(result=empty_result)
+        segment_model = FakeModel(names={0: "person"})
+        with patch("movement.YOLO", side_effect=[pose_model, segment_model]):
+            tracker = PoseMovementTracker("pose.pt", "segment.pt")
+        frame = np.zeros((20, 20, 3), dtype=np.uint8)
+        with patch.object(
+            tracker,
+            "_camera_transform",
+            return_value=(np.eye(2, 3, dtype=np.float32), False),
+        ):
+            self.assertEqual(tracker.run(frame, np.ones((20, 20))), [])
+            pose_model.result = SimpleNamespace(
+                boxes=Boxes(
+                    [[1, 1, 8, 8], [1, 1, 1, 8], [-3, -3, -1, -1]],
+                    [0.9, 0.9, 0.9],
+                    [1, 0, 0],
+                ),
+                keypoints=SimpleNamespace(
+                    data=Tensor([
+                        np.ones((17, 3)),
+                        np.ones((17, 3)),
+                        np.ones((17, 3)),
+                    ])
+                ),
+            )
+            self.assertEqual(tracker.run(frame), [])
+
+    def test_tracker_can_create_new_track_when_no_existing_track_matches(self):
+        points = np.ones((17, 3), dtype=np.float32)
+        first_result = SimpleNamespace(
+            boxes=Boxes([[0, 0, 10, 10]], [0.9], [0]),
+            keypoints=SimpleNamespace(data=Tensor([points])),
+        )
+        next_result = SimpleNamespace(
+            boxes=Boxes(
+                [[10, 10, 20, 20], [11, 11, 21, 21]],
+                [0.9, 0.9],
+                [0, 0],
+            ),
+            keypoints=SimpleNamespace(data=Tensor([points, points])),
+        )
+        pose_model = FakeModel(result=first_result)
+        segment_model = FakeModel(names={0: "person"})
+        with patch("movement.YOLO", side_effect=[pose_model, segment_model]):
+            tracker = PoseMovementTracker("pose.pt", "segment.pt")
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        with patch.object(
+            tracker,
+            "_camera_transform",
+            return_value=(np.eye(2, 3, dtype=np.float32), False),
+        ):
+            self.assertEqual(tracker.run(frame)[0].track_id, 1)
+            pose_model.result = next_result
+            found = tracker.run(frame)
+            self.assertEqual(len(found), 2)
+            self.assertEqual({detection.track_id for detection in found}, {1, 2})
 
 
 if __name__ == "__main__":
