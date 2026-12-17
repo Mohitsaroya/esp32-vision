@@ -322,28 +322,24 @@ class SynchronisationTests(unittest.TestCase):
             self.assertEqual(timing["overlay_offset_frames"], 0)
             self.assertEqual(timing["overlay_offset_ms"], 0.0)
             self.assertGreaterEqual(timing["frame_age_ms"], 0.0)
-            self.assertEqual(timing["mode"], "synced")
 
     def test_display_stats_and_hud_lines(self):
-        receiver = SimpleNamespace(received=0, superseded=3)
-        worker = SimpleNamespace(skipped=2)
-        depth = SimpleNamespace(depth_time=9.5)
-        stats = DisplayStats(receiver, worker, depth, "latest")
+        receiver = SimpleNamespace(received=0)
+        stats = DisplayStats(receiver)
         stats._camera_mark = (8.0, 0)
         receiver.received = 30
         timing = stats.on_present(10.0, 12, 9.9, (9, 9.7))
         self.assertEqual(timing["overlay_offset_frames"], 3)
         self.assertAlmostEqual(timing["overlay_offset_ms"], 200.0)
         self.assertAlmostEqual(timing["frame_age_ms"], 100.0)
-        self.assertAlmostEqual(timing["depth_age_ms"], 500.0)
         self.assertAlmostEqual(timing["camera_fps"], 15.0)
         lines = stream._timing_lines(timing)
         self.assertIn("Overlay vs frame: 3 frames (200 ms)", lines)
         self.assertIn("Frame age at display: 100 ms", lines)
-        self.assertIn("Skipped: 2 inference / 3 decode", lines)
-        self.assertIn("Overlay vs frame: no overlay", stream._timing_lines(
+        self.assertIn("Camera: 15.0 fps", lines)
+        self.assertFalse(any(line.startswith("Overlay vs frame") for line in stream._timing_lines(
             stats.on_present(10.5, 13, None, None)
-        ))
+        )))
         self.assertEqual(stream._timing_lines(None), [])
 
     def test_read_frame_supports_receivers_without_timestamps(self):

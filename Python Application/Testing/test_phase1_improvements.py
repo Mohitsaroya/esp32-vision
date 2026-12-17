@@ -1,7 +1,7 @@
 """Regression tests for the Phase 1 improvements: stable person labels (M1),
 model validation and startup manifest (M3), rate-limited error reporting (M4),
 class-aware detector smoothing (M5), single-flip frame orientation (S1),
-trajectory transform (S2), webcam warm-up (S3), and command-line options (S5).
+trajectory transform (S2), warm-up size (S3), and command-line words (S5).
 """
 import io
 import os
@@ -31,9 +31,6 @@ from models import (
     DepthSmoother,
     Detection,
     check_model_task,
-    describe_environment,
-    describe_model,
-    file_fingerprint,
     load_model,
     resolve_model_path,
 )
@@ -58,11 +55,6 @@ class StableLabelTests(unittest.TestCase):
         self.assertEqual(sorted(first), sorted(swapped))
         self.assertTrue(any(text.startswith("P7 stationary") for text in first))
         self.assertTrue(any(text.startswith("P3 locomotion") for text in first))
-
-    def test_hud_reports_people_count(self):
-        timing = {"people": 2, "mode": "synced"}
-        self.assertIn("People: 2", _timing_lines(timing))
-
 
 # --------------------------------------------------------------------------
 # M3: model loading, task validation, manifest
@@ -103,48 +95,22 @@ class ModelValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "'pose' model"):
                 models.DepthEstimator(str(APP_DIR / "pose_model.pt"), 640)
 
-    def test_fingerprint_and_manifest_line(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "m.pt"
-            path.write_bytes(b"abc")
-            self.assertEqual(file_fingerprint(str(path)), "ba7816bf8f01")
-            self.assertEqual(file_fingerprint(str(Path(folder) / "none")), "unavailable")
-            model = SimpleNamespace(task="detect", names={0: "a", 1: "b"})
-            line = describe_model("detector 1", str(path), model)
-        self.assertIn("task=detect", line)
-        self.assertIn("classes=2", line)
-        self.assertIn("sha256=ba7816bf8f01", line)
-        self.assertIn("not initialised", line)
-
-    def test_environment_lines_name_the_libraries(self):
-        lines = describe_environment()
-        self.assertIn("torch", lines[0])
-        self.assertIn("ultralytics", lines[0])
-        self.assertTrue(lines[1].startswith("  GPU:"))
-
-    def test_report_runtime_prints_manifest_for_loaded_models(self):
-        backend = SimpleNamespace(fp16=False, parameters=lambda: iter([]))
+    def test_report_runtime_prints_device_per_loaded_model(self):
+        backend = SimpleNamespace(fp16=True, parameters=lambda: iter([]))
         loaded = SimpleNamespace(
             task="detect", names={0: "x"},
-            predictor=SimpleNamespace(device="cpu", model=backend),
+            predictor=SimpleNamespace(device="cuda:0", model=backend),
         )
         detector = SimpleNamespace(path="object_model.pt", model=loaded)
-        depth_model = SimpleNamespace(path="depth_model.pt", model=SimpleNamespace(
-            task="depth", names={}, predictor=SimpleNamespace(device="cpu", model=backend)))
-        pose = SimpleNamespace(path="pose_model.pt", model=None, segmentation_path=None,
-                               segmentation_model=None)
+        pose = SimpleNamespace(path="pose_model.pt", model=None,
+                               segmentation_path=None, segmentation_model=None)
         output = io.StringIO()
         with redirect_stdout(output):
-            depth.report_runtime([detector], depth_model, pose)
-        text = output.getvalue()
-        self.assertIn("Runtime:", text)
-        self.assertIn("detector 1: object_model.pt", text)
-        self.assertIn("depth: depth_model.pt", text)
-        self.assertNotIn("pose:", text)
-        silent = io.StringIO()
-        with redirect_stdout(silent):
-            depth.report_runtime([], SimpleNamespace(), SimpleNamespace())
-        self.assertEqual(silent.getvalue(), "")
+            depth.report_runtime([detector], SimpleNamespace(), pose)
+        self.assertEqual(
+            output.getvalue().strip(),
+            "detector 1: object_model.pt -> device=cuda:0 fp16=True dtype=None",
+        )
 
 
 # --------------------------------------------------------------------------
@@ -175,12 +141,12 @@ class ErrorReporterTests(unittest.TestCase):
             self.assertIn("[depth] 20 more error(s)", output.getvalue())
             self.assertIn("latest: RuntimeError: model down", output.getvalue())
 
-            clock["t"] = 6.5  # a new kind of error gets its own traceback
+            reporter.recovered()
+            self.assertIn("[depth] recovered after 21 error(s)", output.getvalue())
+
+            clock["t"] = 7.0  # a new failure after recovery is shown in full
             self.raise_and_report(reporter, ValueError("bad input"))
             self.assertEqual(print_exc.call_count, 2)
-
-            reporter.recovered()
-            self.assertIn("[depth] recovered after 22 error(s)", output.getvalue())
         self.assertEqual(reporter.count, 22)
 
     def test_recovered_is_silent_without_errors(self):
@@ -212,22 +178,6 @@ class ErrorReporterTests(unittest.TestCase):
         self.assertEqual(print_exc.call_count, 1)
         self.assertEqual(worker.errors.count, 3)
         self.assertEqual(worker.inferred, 1)
-
-    def test_hud_shows_error_counts(self):
-        stats = DisplayStats(
-            SimpleNamespace(received=0),
-            SimpleNamespace(errors=SimpleNamespace(count=3)),
-            SimpleNamespace(),
-            "synced",
-            SimpleNamespace(errors=SimpleNamespace(count=1)),
-        )
-        lines = _timing_lines(stats.on_present(1.0, 1, None, None))
-        self.assertIn("Errors: inference 3 | depth 1", lines)
-        clean = DisplayStats(SimpleNamespace(received=0), SimpleNamespace(), None, "synced")
-        self.assertFalse(any(
-            line.startswith("Errors") for line in _timing_lines(clean.on_present(1.0, 1, None, None))
-        ))
-
 
 # --------------------------------------------------------------------------
 # M5: class-aware smoothing
@@ -345,77 +295,27 @@ class TrajectoryTransformTests(unittest.TestCase):
 # S3: warm-up dimensions
 # --------------------------------------------------------------------------
 class WarmupTests(unittest.TestCase):
-    class Model:
-        def __init__(self):
-            self.shapes = []
-
-        def warmup(self, shape=None):
-            self.shapes.append(shape)
-
-    def capture(self, width, height):
-        values = {cv2.CAP_PROP_FRAME_WIDTH: width, cv2.CAP_PROP_FRAME_HEIGHT: height}
-        return SimpleNamespace(get=lambda prop: values[prop])
-
     def test_default_warmup_uses_the_esp32_frame_size(self):
         self.assertEqual(config.WARMUP_SHAPE, (480, 640, 3))
-
-    def test_four_by_three_webcam_needs_no_extra_warmup(self):
-        models_ = [self.Model(), self.Model(), self.Model()]
-        result = depth.warmup_for_capture(self.capture(1280, 960), [models_[0]], models_[1], models_[2])
-        self.assertIsNone(result)
-        self.assertEqual([m.shapes for m in models_], [[], [], []])
-
-    def test_widescreen_webcam_warms_every_model_at_its_size(self):
-        models_ = [self.Model(), self.Model(), self.Model()]
-        with redirect_stdout(io.StringIO()):
-            result = depth.warmup_for_capture(
-                self.capture(1280, 720), [models_[0]], models_[1], models_[2]
-            )
-        self.assertEqual(result, (720, 1280))
-        self.assertEqual([m.shapes for m in models_], [[(720, 1280, 3)]] * 3)
-
-    def test_unknown_capture_size_is_ignored(self):
-        self.assertIsNone(depth.warmup_for_capture(object(), [], None, None))
-        self.assertIsNone(depth.warmup_for_capture(self.capture(0, 0), [], None, None))
 
 
 # --------------------------------------------------------------------------
 # S5: command-line options
 # --------------------------------------------------------------------------
 class CommandLineTests(unittest.TestCase):
-    def test_flags_and_legacy_words(self):
-        args = config.parse_cli(["debug", "--webcam", "--camera", "2", "--port", "6000", "--no-sync"])
-        self.assertTrue(args.debug and args.webcam)
-        self.assertEqual((args.camera, args.port, args.sync), (2, 6000, False))
-        self.assertEqual(args.unknown, [])
-        legacy = config.parse_cli(["webcam"])
-        self.assertTrue(legacy.webcam)
-        self.assertFalse(legacy.debug)
+    def flags(self, *words):
+        import importlib
+        with patch.object(sys, "argv", ["depth.py", *words]):
+            module = importlib.reload(config)
+            flags = (module.DEBUG, module.WEBCAM, module.RECORD, module.TIMING_LOG)
+        importlib.reload(config)  # restore the test run's own settings
+        return flags
 
-    def test_defaults_match_the_previous_constants(self):
-        args = config.parse_cli([])
-        self.assertEqual((args.host, args.port, args.camera), ("0.0.0.0", 5001, 0))
-        self.assertTrue(args.sync)
-        self.assertFalse(args.debug or args.webcam)
-
-    def test_unknown_arguments_never_exit(self):
-        args = config.parse_cli(["-q", "Testing", "--deb"])  # e.g. a test runner's
-        self.assertEqual(args.unknown, ["-q", "Testing", "--deb"])
-        self.assertFalse(args.debug)  # abbreviations are not expanded
-
-    def test_help_prints_options_and_exits(self):
-        output = io.StringIO()
-        with redirect_stdout(output), self.assertRaises(SystemExit) as caught:
-            depth.check_cli(["--help"])
-        self.assertEqual(caught.exception.code, 0)
-        for option in ("--debug", "--webcam", "--camera", "--port", "--no-sync"):
-            self.assertIn(option, output.getvalue())
-
-    def test_unknown_arguments_are_reported(self):
-        output = io.StringIO()
-        with patch.object(depth, "CLI", SimpleNamespace(unknown=["--fast"])), redirect_stdout(output):
-            depth.check_cli(["--fast"])
-        self.assertIn("Ignoring unrecognised arguments: --fast", output.getvalue())
+    def test_words_switch_features_on(self):
+        self.assertEqual(self.flags(), (False, False, False, False))
+        self.assertEqual(self.flags("debug", "record"), (True, False, True, False))
+        self.assertEqual(self.flags("webcam", "timelog"), (False, True, False, True))
+        self.assertEqual(self.flags("-q", "Testing"), (False, False, False, False))
 
     def test_webcam_uses_the_configured_camera_index(self):
         class Capture:

@@ -1,4 +1,3 @@
-import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,108 +7,19 @@ import torch
 
 APP_DIR = Path(__file__).resolve().parent
 WINDOW_NAME = "Camera | Detection + Depth"
-LEGACY_FLAGS = ("debug", "webcam")
+HOST = "0.0.0.0"
+PORT = 5001
+CAMERA_INDEX = 0  # local camera used in webcam mode
 
-
-def build_arg_parser(add_help=True):
-    """
-    Builds the command-line parser for depth.py.
-
-    Parameters:
-        add_help (bool): Whether to add the -h/--help option.
-
-    Returns:
-        argparse.ArgumentParser: The configured parser.
-    """
-    parser = argparse.ArgumentParser(
-        prog="depth.py",
-        description=(
-            "Object detection, pose tracking and depth estimation for an "
-            "ESP32-CAM stream (or a local webcam)."
-        ),
-        epilog=(
-            "The bare words 'debug' and 'webcam' are still accepted, "
-            "e.g. 'python depth.py debug'."
-        ),
-        add_help=add_help,
-        allow_abbrev=False,
-    )
-    parser.add_argument(
-        "--debug", action="store_true",
-        help="show the timing HUD and print periodic statistics",
-    )
-    parser.add_argument(
-        "--webcam", action="store_true",
-        help="use a local camera instead of waiting for the ESP32",
-    )
-    parser.add_argument(
-        "--camera", type=int, default=0, metavar="INDEX",
-        help="local camera index for --webcam (default: 0)",
-    )
-    parser.add_argument(
-        "--host", default="0.0.0.0",
-        help="address the ESP32 server listens on (default: 0.0.0.0)",
-    )
-    parser.add_argument(
-        "--port", type=int, default=5001,
-        help="TCP port the ESP32 connects to (default: 5001)",
-    )
-    parser.add_argument(
-        "--timing-log", nargs="?", const="auto", default=None, metavar="CSV",
-        help=(
-            "write per-frame timings to a CSV file (default name: "
-            "logs/timing_<date>_<time>.csv)"
-        ),
-    )
-    parser.add_argument(
-        "--record", nargs="?", const="auto", default=None, metavar="VIDEO",
-        help=(
-            "record the annotated video (default name: "
-            "recordings/recording_<date>_<time>.mp4; use .avi for MJPG)"
-        ),
-    )
-    parser.add_argument(
-        "--no-sync", dest="sync", action="store_false",
-        help=(
-            "draw overlays on the newest camera frame instead of the frame "
-            "they were computed from (previous behaviour)"
-        ),
-    )
-    return parser
-
-
-def parse_cli(argv=None):
-    """
-    Parses command-line options without failing on unrecognised arguments.
-
-    Unrecognised arguments are kept in the result's ``unknown`` list instead of
-    raising, so importing this module from other tools (e.g. a test runner
-    with its own arguments) never exits the process.
-
-    Parameters:
-        argv (list[str] | None): Arguments to parse; None uses sys.argv[1:].
-
-    Returns:
-        argparse.Namespace: Parsed options plus an ``unknown`` list.
-    """
-    argv = list(sys.argv[1:] if argv is None else argv)
-    legacy = {word for word in argv if word in LEGACY_FLAGS}
-    rest = [word for word in argv if word not in LEGACY_FLAGS]
-    args, unknown = build_arg_parser(add_help=False).parse_known_args(rest)
-    args.debug = args.debug or "debug" in legacy
-    args.webcam = args.webcam or "webcam" in legacy
-    args.unknown = unknown
-    return args
-
-
-CLI = parse_cli()
-HOST = CLI.host
-PORT = CLI.port
-DEBUG = CLI.debug
-WEBCAM = CLI.webcam
-CAMERA_INDEX = CLI.camera
-TIMING_LOG_PATH = CLI.timing_log   # None (off), "auto", or a file path
-RECORD_PATH = CLI.record           # None (off), "auto", or a file path
+# Command-line words, e.g. "python depth.py debug record":
+#   debug   - timing HUD and periodic statistics
+#   webcam  - use the local camera instead of waiting for the ESP32
+#   record  - save the annotated video to recordings/
+#   timelog - save per-frame timings to logs/ (CSV)
+DEBUG = "debug" in sys.argv[1:]
+WEBCAM = "webcam" in sys.argv[1:]
+RECORD = "record" in sys.argv[1:]
+TIMING_LOG = "timelog" in sys.argv[1:]
 
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 # Ultralytics >= 8.4 precision argument: "16" -> FP16 on CUDA. Ultralytics
@@ -121,8 +31,7 @@ if DEVICE != "cpu":
     torch.backends.cudnn.benchmark = True
 
 DEFAULT_IMGSZ = 640
-# Blank image used for model warm-up: the ESP32-CAM's VGA frame size. A
-# webcam with a different aspect ratio gets an extra warm-up at its own size.
+# Blank image used for model warm-up: the ESP32-CAM's VGA frame size.
 WARMUP_SHAPE = (480, 640, 3)
 ERROR_LOG_INTERVAL_S = 5.0  # repeated worker errors are summarised this often
 STALE_AFTER_S = 0.75
@@ -142,7 +51,7 @@ DEPTH_PERCENTILE = 5.0
 # True: every overlay is drawn on the exact camera frame it was computed from
 # (display rate follows inference rate; no overlay trailing).
 # False: previous behaviour - newest camera frame + latest finished results.
-SYNC_OVERLAY = CLI.sync  # True unless --no-sync is given
+SYNC_OVERLAY = True
 
 # --- Depth ----------------------------------------------------------------
 # DEPTH_IMGSZ is deliberately left at 640. Measured on this model, metric
@@ -250,8 +159,7 @@ TRAJECTORY_STEP_SPEED = 2.0
 TRAJECTORY_MAX_AGE_S = 4.0    # older trail points are dropped
 
 # --- Diagnostics -------------------------------------------------------------
-TIMING_LOG_QUEUE = 2048       # rows buffered before new rows are dropped
-RECORD_FPS = 15.0             # output frame rate of --record videos
+RECORD_FPS = 15.0             # output frame rate of recorded videos
 RECORD_QUEUE = 32             # frames buffered before new frames are dropped
 TRAVEL_NOISE_THRESHOLD_PX = 2.0
 MOVEMENT_STATE_HOLD_S = 0.3

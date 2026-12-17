@@ -1,6 +1,5 @@
 import select
 import socket
-import sys
 import time
 
 import cv2
@@ -9,7 +8,6 @@ import numpy as np
 from config import (
     ACCEPT_POLL_S,
     CAMERA_INDEX,
-    CLI,
     DEBUG,
     DEPTH_IMGSZ,
     DEPTH_MODEL_PATH,
@@ -21,34 +19,25 @@ from config import (
     PORT,
     QUANTIZE,
     PARALLEL,
+    RECORD,
     RECORD_FPS,
-    RECORD_PATH,
     RECORD_QUEUE,
-    TIMING_LOG_PATH,
-    TIMING_LOG_QUEUE,
+    TIMING_LOG,
     WARMUP_SHAPE,
     WEBCAM,
     WINDOW_NAME,
-    build_arg_parser,
 )
-from models import (
-    DepthEstimator,
-    Detector,
-    describe_environment,
-    describe_model,
-)
+from models import DepthEstimator, Detector, describe_runtime
 from movement import PoseMovementTracker
 from receiver import FrameReceiver, WebcamFrameReceiver
 from stream import configure_connection, run_stream
-from telemetry import TimingLog, VideoRecorder, resolve_output_path
+from telemetry import TimingLog, VideoRecorder, output_path
 
 
 def report_runtime(detectors, depth_estimator, pose_tracker):
     """
-    Prints the startup manifest: library versions, GPU, and every model.
+    Prints the device and precision each loaded model actually runs at.
 
-    For each model it shows the file, its task, class count, size, a short
-    SHA-256 fingerprint, and the device and precision it actually runs at.
     Should be called after warm-up, because Ultralytics only creates the
     underlying predictor on a model's first inference.
 
@@ -74,55 +63,9 @@ def report_runtime(detectors, depth_estimator, pose_tracker):
         ("segmentation", getattr(pose_tracker, "segmentation_path", None),
          getattr(pose_tracker, "segmentation_model", None)),
     ]
-    entries = [
-        entry for entry in entries
-        if entry[1] is not None and entry[2] is not None
-        and hasattr(entry[2], "predictor")
-    ]
-    if not entries:
-        return
-    print("Runtime:")
-    for line in describe_environment():
-        print(line)
-    print("Models:")
     for role, path, model in entries:
-        print(describe_model(role, path, model))
-
-
-def warmup_for_capture(capture, detectors, depth_estimator, pose_tracker):
-    """
-    Warms the models up again at a webcam's frame size if it differs.
-
-    The default warm-up uses the ESP32-CAM's 640x480 frame. A camera with a
-    different aspect ratio (e.g. 16:9) gives the models a different input
-    tensor shape, which would otherwise make the first real frames slow while
-    the GPU re-tunes for the new shape.
-
-    Parameters:
-        capture (cv2.VideoCapture): The opened camera.
-        detectors (list[Detector]): Object detectors.
-        depth_estimator (DepthEstimator): Depth model wrapper.
-        pose_tracker (PoseMovementTracker): Pose tracker.
-
-    Returns:
-        tuple[int, int] | None: The camera's (height, width) if an extra
-            warm-up was run, otherwise None.
-    """
-    get = getattr(capture, "get", None)
-    if get is None:
-        return None
-    width = int(get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-    height = int(get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-    if width <= 0 or height <= 0:
-        return None
-    default_height, default_width = WARMUP_SHAPE[:2]
-    if height * default_width == width * default_height:
-        return None  # same aspect ratio -> same input tensor shape
-    shape = (height, width, 3)
-    print(f"Warming up for the {width}x{height} webcam...")
-    for model in [*detectors, depth_estimator, pose_tracker]:
-        model.warmup(shape)
-    return height, width
+        if path is not None and model is not None and hasattr(model, "predictor"):
+            print(f"  {role}: {path} -> {describe_runtime(model)}")
 
 
 def connection_pending(server):
@@ -180,14 +123,14 @@ def open_diagnostics():
         tuple: (timing_log, recorder); each is None when not requested.
     """
     timing_log = recorder = None
-    log_path = resolve_output_path(TIMING_LOG_PATH, "timing", "logs", ".csv")
-    if log_path is not None:
-        timing_log = TimingLog(log_path, TIMING_LOG_QUEUE)
-        print(f"Timing log: {log_path}")
-    video_path = resolve_output_path(RECORD_PATH, "recording", "recordings", ".mp4")
-    if video_path is not None:
-        recorder = VideoRecorder(video_path, RECORD_FPS, RECORD_QUEUE)
-        print(f"Recording to: {video_path}")
+    if TIMING_LOG:
+        timing_log = TimingLog(output_path("timing", "logs", ".csv"))
+        print(f"Timing log: {timing_log.path}")
+    if RECORD:
+        recorder = VideoRecorder(
+            output_path("recording", "recordings", ".mp4"), RECORD_FPS, RECORD_QUEUE
+        )
+        print(f"Recording to: {recorder.path}")
     return timing_log, recorder
 
 
@@ -195,8 +138,8 @@ def main():
     """
     Loads and warms up all models, then serves frames until stopped.
 
-    In webcam mode (--webcam) frames come from the camera chosen with
-    --camera (default 0). Otherwise a TCP server waits for the ESP32-CAM, runs the stream
+    In webcam mode (the "webcam" command-line word) frames come from camera
+    CAMERA_INDEX. Otherwise a TCP server waits for the ESP32-CAM, runs the stream
     for each connection, and waits again after a disconnect until "q" is
     pressed or the program is interrupted.
 
@@ -240,15 +183,12 @@ def main():
                     f"Could not open the laptop webcam (camera index {CAMERA_INDEX})."
                 )
             print("Webcam connected.")
-            warmup_for_capture(capture, detectors, depth_estimator, pose_tracker)
             for detector in detectors:
                 detector.reset()
             depth_estimator.reset()
             pose_tracker.reset()
 
             receiver = WebcamFrameReceiver(capture)
-            if timing_log is not None:
-                timing_log.session += 1
             stop_server, frame_count = run_stream(
                 receiver,
                 detectors,
@@ -298,8 +238,6 @@ def main():
                 pose_tracker.reset()
 
                 receiver = FrameReceiver(conn)
-                if timing_log is not None:
-                    timing_log.session += 1
                 stop_server, frame_count = run_stream(
                     receiver,
                     detectors,
@@ -329,23 +267,5 @@ def main():
         print("Receiver stopped.")
 
 
-def check_cli(argv):
-    """
-    Handles --help and warns about unrecognised command-line arguments.
-
-    Parameters:
-        argv (list[str]): Command-line arguments, without the program name.
-
-    Returns:
-        None
-    """
-    if "-h" in argv or "--help" in argv:
-        build_arg_parser().print_help()
-        sys.exit(0)
-    if CLI.unknown:
-        print(f"Ignoring unrecognised arguments: {' '.join(CLI.unknown)}")
-
-
 if __name__ == "__main__":
-    check_cli(sys.argv[1:])
     main()

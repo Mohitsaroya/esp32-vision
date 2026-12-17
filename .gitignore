@@ -15,7 +15,7 @@ env/
 .env.*
 !.env.example
 .vscode/
-/build/
+build/
 
 # Python bytecode and test/tool caches
 # Model weights (*.pt) and Python Application/Testing are intentionally kept.
@@ -39,3 +39,6 @@ Desktop.ini
 *.swp
 *~
 ESP32 Firmware/main/local_config.h.example
+
+# Python application logs
+logs/

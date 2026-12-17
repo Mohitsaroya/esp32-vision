@@ -21,7 +21,6 @@ from config import (
     SYNC_OVERLAY,
 )
 from models import DepthEstimator, Detection, Detector, iou
-from telemetry import ResourceMonitor
 from movement import PoseMovementTracker
 
 
@@ -69,12 +68,11 @@ def class_color(class_name: str) -> tuple[int, int, int]:
 
 class ErrorReporter:
     """
-    Reports exceptions from a worker thread without flooding the console.
+    Reports a worker's exceptions without flooding the console.
 
-    The first error, and the first error of each new exception type, is
-    printed with its full traceback. Further errors are counted and summarised
-    at most once per interval, and a message is printed when the worker
-    recovers.
+    The first error is printed with its full traceback; further errors are
+    only counted and summarised at most once per interval, and a message is
+    printed when the worker recovers.
     """
 
     def __init__(self, name, interval_s=ERROR_LOG_INTERVAL_S):
@@ -88,10 +86,9 @@ class ErrorReporter:
         self.name = name
         self.interval_s = interval_s
         self.count = 0
-        self._last_type = None
-        self._suppressed = 0
-        self._last_message = ""
-        self._summary_at = None
+        self._failing = False
+        self._unreported = 0
+        self._last_print = 0.0
 
     def report(self):
         """
@@ -100,51 +97,35 @@ class ErrorReporter:
         Returns:
             None
         """
-        exc_type, exc, _ = sys.exc_info()
-        now = time.perf_counter()
         self.count += 1
-        self._last_message = f"{getattr(exc_type, '__name__', 'Error')}: {exc}"
-        if exc_type is not self._last_type:
-            self._flush(now)
-            self._last_type = exc_type
+        now = time.perf_counter()
+        if not self._failing:
+            self._failing = True
+            self._last_print = now
             print(f"[{self.name}] error:")
             traceback.print_exc()
-            self._summary_at = now
             return
-        self._suppressed += 1
-        if now - self._summary_at >= self.interval_s:
-            self._flush(now)
+        self._unreported += 1
+        if now - self._last_print >= self.interval_s:
+            exc_type, exc, _ = sys.exc_info()
+            print(
+                f"[{self.name}] {self._unreported} more error(s); latest: "
+                f"{getattr(exc_type, '__name__', 'Error')}: {exc}"
+            )
+            self._unreported = 0
+            self._last_print = now
 
     def recovered(self):
         """
-        Notes a successful iteration after errors, printing a final summary.
+        Notes a successful iteration; prints a message if errors preceded it.
 
         Returns:
             None
         """
-        if self._last_type is None:
-            return
-        self._flush(time.perf_counter())
-        print(f"[{self.name}] recovered after {self.count} error(s) in total.")
-        self._last_type = None
-
-    def _flush(self, now):
-        """
-        Prints how many errors were suppressed since the last message.
-
-        Parameters:
-            now (float): Current time.perf_counter() value.
-
-        Returns:
-            None
-        """
-        if self._suppressed:
-            print(
-                f"[{self.name}] {self._suppressed} more error(s) since the last "
-                f"report; latest: {self._last_message}"
-            )
-            self._suppressed = 0
-        self._summary_at = now
+        if self._failing:
+            print(f"[{self.name}] recovered after {self.count} error(s) in total.")
+            self._failing = False
+            self._unreported = 0
 
 
 def read_frame(receiver, last_id, timeout=None, copy=True):
@@ -187,6 +168,7 @@ class InferenceResult:
             skeletons.
         completed_at (float): time.perf_counter() value when inference finished.
         latency_ms (float): Duration of the inference cycle in milliseconds.
+        timings (dict): Per-step timings of this cycle, for the timing log.
     """
 
     seq: int
@@ -197,6 +179,7 @@ class InferenceResult:
     pose_result: object = None
     completed_at: float = 0.0
     latency_ms: float = 0.0
+    timings: dict = field(default_factory=dict)
 
 
 class DepthWorker(threading.Thread):
@@ -453,7 +436,7 @@ class InferenceWorker(threading.Thread):
     so the display can draw overlays on their own frame.
     """
 
-    def __init__(self, receiver, detectors, pose_tracker, depth_estimator, timing_log=None):
+    def __init__(self, receiver, detectors, pose_tracker, depth_estimator):
         """
         Creates the worker. The thread starts with start().
 
@@ -462,12 +445,9 @@ class InferenceWorker(threading.Thread):
             detectors (list[Detector]): Object detectors.
             pose_tracker (PoseMovementTracker): Pose tracker.
             depth_estimator (DepthEstimator): Source of depth maps.
-            timing_log (TimingLog | None): Where to log one row per inference
-                cycle, or None.
         """
         super().__init__(daemon=True)
         self.receiver = receiver
-        self.timing_log = timing_log
         self.detectors = detectors
         self.pose_tracker = pose_tracker
         self.depth_estimator = depth_estimator
@@ -608,6 +588,7 @@ class InferenceWorker(threading.Thread):
                         pose_result=pose_result,
                         completed_at=finished_at,
                         latency_ms=elapsed * 1000,
+                        timings=self._cycle_timings(elapsed, captured_at),
                     )
                     self._detections = detections
                     self._pose_result = pose_result
@@ -620,8 +601,6 @@ class InferenceWorker(threading.Thread):
                         else 0.9 * self.fps + 0.1 * instant_fps
                     )
                     self.result_cond.notify_all()
-                if self.timing_log is not None:
-                    self._log_cycle(frame_id, captured_at, started, finished_at, detections)
         finally:
             with self.result_cond:
                 self.finished = True
@@ -629,44 +608,31 @@ class InferenceWorker(threading.Thread):
             if self.pool is not None:
                 self.pool.shutdown(wait=False)
 
-    def _log_cycle(self, frame_id, captured_at, started, finished_at, detections):
+    def _cycle_timings(self, elapsed, captured_at):
         """
-        Writes one timing-log row for a finished inference cycle.
+        Collects the step timings of the inference cycle that just finished.
 
         Parameters:
-            frame_id (int): Receiver ID of the inferred frame.
-            captured_at (float | None): Arrival time of the frame.
-            started (float): When inference started.
-            finished_at (float): When inference finished.
-            detections (list[Detection]): Detections that will be drawn.
+            elapsed (float): Duration of the cycle in seconds.
+            captured_at (float | None): Arrival time of the inferred frame.
 
         Returns:
-            None
+            dict: inference_ms, detector_ms, pose_ms, tracking_ms, depth_ms and
+                depth_age_ms (how much older the depth map's frame was; 0 if
+                the depth map came from the same or a newer frame).
         """
-        log = self.timing_log
         depth_time = getattr(self.depth_estimator, "depth_time", None)
-        depth_age = (
-            round((captured_at - depth_time) * 1000, 1)
-            if captured_at is not None and depth_time is not None else None
-        )
-        log.log(
-            "inference",
-            frame_id=frame_id,
-            frame_arrival_s=log.rel(captured_at),
-            inference_start_s=log.rel(started),
-            inference_end_s=log.rel(finished_at),
-            cycle_ms=round((finished_at - started) * 1000, 2),
-            detector_ms=";".join(
-                f"{getattr(d, 'last_ms', 0.0):.2f}" for d in self.detectors
-            ),
-            pose_ms=round(getattr(self.pose_tracker, "last_ms", 0.0), 2),
-            tracking_ms=round(getattr(self.pose_tracker, "last_track_ms", 0.0), 2),
-            segmentation_ms=round(getattr(self.pose_tracker, "last_seg_ms", 0.0), 2),
-            depth_ms=round(getattr(self.depth_estimator, "last_ms", 0.0), 2),
-            depth_age_ms=depth_age,
-            people=sum(d.track_id is not None for d in detections),
-            detections=len(detections),
-        )
+        depth_age = None
+        if captured_at is not None and depth_time is not None:
+            depth_age = max(0.0, (captured_at - depth_time) * 1000)
+        return {
+            "inference_ms": elapsed * 1000,
+            "detector_ms": sum(getattr(d, "last_ms", 0.0) for d in self.detectors),
+            "pose_ms": getattr(self.pose_tracker, "last_ms", None),
+            "tracking_ms": getattr(self.pose_tracker, "last_track_ms", None),
+            "depth_ms": getattr(self.depth_estimator, "last_ms", None),
+            "depth_age_ms": depth_age,
+        }
 
     def stop(self):
         """
@@ -887,16 +853,6 @@ def draw_hud(
         1,
     )
     y += 18
-    track_ms = getattr(pose_tracker, "last_track_ms", None)
-    if track_ms is not None:
-        seg_ms = getattr(pose_tracker, "last_seg_ms", 0.0) or 0.0
-        text = f"tracking: {track_ms:.0f} ms"
-        if seg_ms:
-            text += f" | seg: {seg_ms:.0f} ms"
-        cv2.putText(
-            frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1
-        )
-        y += 18
     cv2.putText(
         frame,
         f"Dropped: {receiver.dropped}/{receiver.received}",
@@ -915,7 +871,7 @@ def draw_hud(
 
 def _timing_lines(timing):
     """
-    Builds the HUD text lines for latency measurements.
+    Builds the HUD lines for camera rate and overlay/frame timing.
 
     Parameters:
         timing (dict | None): Measurements from DisplayStats.on_present().
@@ -934,35 +890,8 @@ def _timing_lines(timing):
             f"{timing['overlay_offset_frames']} frames "
             f"({timing['overlay_offset_ms']:.0f} ms)"
         )
-    elif timing.get("mode"):
-        lines.append("Overlay vs frame: no overlay")
     if timing.get("frame_age_ms") is not None:
         lines.append(f"Frame age at display: {timing['frame_age_ms']:.0f} ms")
-    if timing.get("depth_age_ms") is not None:
-        lines.append(f"Depth map age: {timing['depth_age_ms']:.0f} ms")
-    lines.append(
-        f"Skipped: {timing.get('skipped', 0)} inference / "
-        f"{timing.get('superseded', 0)} decode"
-    )
-    if timing.get("people") is not None:
-        lines.append(f"People: {timing['people']}")
-    if timing.get("rss_mb") is not None:
-        memory = f"Memory: {timing['rss_mb']:.0f} MB"
-        if timing.get("vram_alloc_mb") is not None:
-            memory += (
-                f" | VRAM {timing['vram_alloc_mb']:.0f}/"
-                f"{timing['vram_reserved_mb']:.0f} MB"
-            )
-        if timing.get("threads") is not None:
-            memory += f" | threads {timing['threads']}"
-        lines.append(memory)
-    if timing.get("inference_errors") or timing.get("depth_errors"):
-        lines.append(
-            f"Errors: inference {timing.get('inference_errors', 0)} | "
-            f"depth {timing.get('depth_errors', 0)}"
-        )
-    if timing.get("mode"):
-        lines.append(f"Overlay mode: {timing['mode']}")
     return lines
 
 
@@ -1028,26 +957,15 @@ class DisplayStats:
     how old overlays and frames are when they are shown.
     """
 
-    def __init__(self, receiver, worker, depth_estimator, mode, depth_worker=None):
+    def __init__(self, receiver):
         """
         Creates an empty set of measurements.
 
         Parameters:
-            receiver (FrameReceiver | WebcamFrameReceiver): Frame source, used for
-                camera fps and decode-skip counts.
-            worker (InferenceWorker): Inference worker, used for inference-skip
-                counts.
-            depth_estimator (DepthEstimator): Used for the depth-map age.
-            mode (str): Overlay mode shown on the HUD ("synced" or "latest").
-            depth_worker (DepthWorker | None): Depth worker, used for its
-                error count.
+            receiver (FrameReceiver | WebcamFrameReceiver): Frame source, used
+                for the camera frame rate.
         """
         self.receiver = receiver
-        self.worker = worker
-        self.depth_estimator = depth_estimator
-        self.mode = mode
-        self.depth_worker = depth_worker
-        self.resources = ResourceMonitor()
         self.display_fps = 0.0
         self.last_time = time.perf_counter()
         self.camera_fps = None
@@ -1062,13 +980,12 @@ class DisplayStats:
             now (float): Current time.perf_counter() value.
             frame_id (int): ID of the frame being shown.
             captured_at (float | None): Arrival time of the frame being shown.
-            source (tuple | None): (frame_id, captured_at) of the frame the overlay
-                was computed from, or None if no overlay is drawn.
+            source (tuple | None): (frame_id, captured_at) of the frame the
+                overlay was computed from, or None if no overlay is drawn.
 
         Returns:
-            dict: Measurements for the HUD: mode, camera_fps,
-                overlay_offset_frames, overlay_offset_ms, frame_age_ms,
-                depth_age_ms, skipped and superseded.
+            dict: camera_fps, overlay_offset_frames, overlay_offset_ms and
+                frame_age_ms.
         """
         instant_fps = 1.0 / max(now - self.last_time, 1e-6)
         self.last_time = now
@@ -1092,43 +1009,15 @@ class DisplayStats:
                 offset_ms = (captured_at - source_time) * 1000
             else:
                 offset_ms = 0.0
-        depth_time = getattr(self.depth_estimator, "depth_time", None)
         self.last = {
-            "mode": self.mode,
             "camera_fps": self.camera_fps,
             "overlay_offset_frames": offset_frames,
             "overlay_offset_ms": offset_ms,
             "frame_age_ms": (
                 (now - captured_at) * 1000 if captured_at is not None else None
             ),
-            "depth_age_ms": (
-                (now - depth_time) * 1000 if depth_time is not None else None
-            ),
-            "skipped": getattr(self.worker, "skipped", 0),
-            "superseded": getattr(self.receiver, "superseded", 0),
-            "inference_errors": getattr(
-                getattr(self.worker, "errors", None), "count", 0
-            ),
-            "depth_errors": getattr(
-                getattr(self.depth_worker, "errors", None), "count", 0
-            ),
         }
-        self.last.update(self.resources.sample(now))
         return self.last
-
-
-def _round(value, digits=1):
-    """
-    Rounds a number for the timing log, passing None through.
-
-    Parameters:
-        value (float | None): Value to round.
-        digits (int): Decimal places.
-
-    Returns:
-        float | None: The rounded value, or None.
-    """
-    return None if value is None else round(value, digits)
 
 
 def _quit_requested():
@@ -1157,6 +1046,7 @@ def _present(
     frame_count,
     timing_log=None,
     recorder=None,
+    timings=None,
 ):
     """
     Draws the overlay and HUD on a frame, shows it, and checks the keyboard.
@@ -1177,18 +1067,15 @@ def _present(
             the HUD.
         window_name (str): Name of the OpenCV window.
         frame_count (int): Frames shown so far.
-        timing_log (TimingLog | None): Where to log a "display" row.
+        timing_log (TimingLog | None): Where to log a row for this frame.
         recorder (VideoRecorder | None): Where to send the shown frame.
+        timings (dict | None): Step timings of the overlay's inference cycle.
 
     Returns:
         tuple: (quit_requested, frame_count) with the count incremented.
     """
     now = time.perf_counter()
     timing = stats.on_present(now, frame_id, captured_at, source)
-    if overlay is not None:
-        timing["people"] = sum(
-            detection.track_id is not None for detection in overlay[0]
-        )
     _, _, _, inference_fps, inference_ms = worker.snapshot()
     if overlay is not None:
         draw_detections(frame, overlay[0], overlay[1])
@@ -1214,21 +1101,17 @@ def _present(
         recorder.submit(frame, now)
     if timing_log is not None:
         timing_log.log(
-            "display",
-            t_s=timing_log.rel(now),
-            frame_id=frame_id,
-            frame_arrival_s=timing_log.rel(captured_at),
-            source_frame_id=source[0] if source is not None else None,
-            frame_age_ms=_round(timing.get("frame_age_ms")),
-            overlay_offset_ms=_round(timing.get("overlay_offset_ms")),
-            display_fps=round(stats.display_fps, 2),
-            inference_fps=round(inference_fps, 2),
-            camera_fps=_round(timing.get("camera_fps")),
-            people=timing.get("people"),
-            rss_mb=timing.get("rss_mb"),
-            threads=timing.get("threads"),
-            vram_alloc_mb=timing.get("vram_alloc_mb"),
-            vram_reserved_mb=timing.get("vram_reserved_mb"),
+            now,
+            frame_id,
+            frame_age_ms=timing.get("frame_age_ms"),
+            overlay_offset_ms=timing.get("overlay_offset_ms"),
+            people=(
+                sum(d.track_id is not None for d in overlay[0])
+                if overlay is not None else None
+            ),
+            display_fps=stats.display_fps,
+            camera_fps=timing.get("camera_fps"),
+            **(timings or {}),
         )
 
     frame_count += 1
@@ -1279,17 +1162,18 @@ def _run_latest_frame_loop(ctx, frame_count):
         last_id = last_id_new
 
         detections, pose_result, age, _, _ = worker.snapshot()
-        overlay = source = None
+        overlay = source = timings = None
         if age <= STALE_AFTER_S:
             overlay = (detections, pose_result)
             latest = getattr(worker, "latest_result", None)
             result = latest() if callable(latest) else None
             if result is not None:
                 source = (result.frame_id, result.captured_at)
+                timings = result.timings
 
         quit_requested, frame_count = _present(
             frame, last_id, captured_at, overlay, source,
-            frame_count=frame_count, **ctx["present"],
+            frame_count=frame_count, timings=timings, **ctx["present"],
         )
         if quit_requested:
             return True, frame_count
@@ -1331,6 +1215,7 @@ def _run_synced_loop(ctx, frame_count):
                 (result.detections, result.pose_result),
                 (result.frame_id, result.captured_at),
                 frame_count=frame_count,
+                timings=result.timings,
                 **ctx["present"],
             )
             last_render = time.perf_counter()
@@ -1403,11 +1288,7 @@ def run_stream(
     if sync_overlay is None:
         sync_overlay = SYNC_OVERLAY
     receiver.start()
-    worker = (
-        InferenceWorker(receiver, detectors, pose_tracker, depth_estimator, timing_log)
-        if timing_log is not None
-        else InferenceWorker(receiver, detectors, pose_tracker, depth_estimator)
-    )
+    worker = InferenceWorker(receiver, detectors, pose_tracker, depth_estimator)
     worker.start()
     depth_worker = None
     if need_depth:
@@ -1417,13 +1298,7 @@ def run_stream(
     stop_stream = False
     try:
         cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
-        stats = DisplayStats(
-            receiver,
-            worker,
-            depth_estimator,
-            "synced" if sync_overlay else "latest",
-            depth_worker,
-        )
+        stats = DisplayStats(receiver)
         ctx = {
             "receiver": receiver,
             "worker": worker,

@@ -35,7 +35,7 @@ from models import DepthFilter, DepthSmoother, Detection, keep_visible
 from movement import PoseMovementTracker
 from receiver import FrameReceiver
 from stream import InferenceWorker, process_frame, run_stream, trail_segments
-from telemetry import ResourceMonitor, TimingLog, VideoRecorder, resolve_output_path
+from telemetry import TimingLog, VideoRecorder, output_path
 
 
 # --------------------------------------------------------------------------
@@ -714,35 +714,59 @@ class ConnectionTests(unittest.TestCase):
 # H6: timing log
 # --------------------------------------------------------------------------
 class TimingLogTests(unittest.TestCase):
-    def test_rows_are_written_with_the_documented_columns(self):
+    def read(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return list(csv.DictReader(handle))
+
+    def test_one_clean_row_per_displayed_frame(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "t.csv"
             log = TimingLog(path)
-            log.session = 2
-            log.log("inference", frame_id=7, cycle_ms=12.5, unknown_column=1)
-            log.log("display", frame_id=7, source_frame_id=7, frame_age_ms=40.0)
+            log.log(log.t0 + 1.0, 10, frame_age_ms=150.04, overlay_offset_ms=0.0,
+                    inference_ms=140.26, detector_ms=53.3, pose_ms=74.0,
+                    tracking_ms=5.6, depth_ms=74.3, depth_age_ms=0.0, people=1,
+                    display_fps=5.7, camera_fps=26.3, unknown=1)
+            log.log(log.t0 + 1.2, 14, frame_age_ms=160.0)
             with redirect_stdout(io.StringIO()):
                 log.close()
-            rows = list(csv.DictReader(open(path, encoding="utf-8")))
-        self.assertEqual(rows[0]["event"], "inference")
-        self.assertEqual(rows[0]["session"], "2")
-        self.assertEqual(rows[0]["cycle_ms"], "12.5")
-        self.assertEqual(rows[1]["source_frame_id"], "7")
-        self.assertNotIn("unknown_column", rows[0])
-        self.assertTrue(float(rows[1]["t_s"]) >= float(rows[0]["t_s"]))
+            with open(path, encoding="utf-8") as handle:
+                header = handle.readline().strip().split(",")
+            rows = self.read(path)
+        self.assertEqual(header, TimingLog.FIELDS)
+        self.assertEqual(len(header), 15)
+        self.assertEqual(rows[0]["t_s"], "1.0")
+        self.assertEqual(rows[0]["frame_age_ms"], "150.0")
+        self.assertEqual(rows[0]["inference_ms"], "140.3")
+        self.assertEqual(rows[0]["frames_skipped"], "0")
+        self.assertEqual(rows[1]["frames_skipped"], "3")  # frames 11-13 not shown
+        self.assertEqual(rows[1]["pose_ms"], "")          # missing -> empty
+        self.assertNotIn("unknown", rows[0])
 
     def test_full_queue_drops_instead_of_blocking(self):
         with tempfile.TemporaryDirectory() as folder:
             log = TimingLog(Path(folder) / "t.csv", queue_size=1)
             with patch.object(log._queue, "put_nowait", side_effect=queue.Full):
                 started = time.perf_counter()
-                for _ in range(100):
-                    log.log("display")
+                for frame_id in range(100):
+                    log.log(time.perf_counter(), frame_id)
                 self.assertLess(time.perf_counter() - started, 0.5)
             self.assertEqual(log.dropped, 100)
             with redirect_stdout(io.StringIO()) as out:
                 log.close()
             self.assertIn("100 dropped", out.getvalue())
+
+    def test_depth_age_is_never_negative(self):
+        worker = InferenceWorker(
+            SimpleNamespace(running=False), [SimpleNamespace(last_ms=3.0)],
+            SimpleNamespace(last_ms=4.0, last_track_ms=1.0),
+            SimpleNamespace(depth_time=10.5, last_ms=9.0),
+        )
+        newer_depth = worker._cycle_timings(0.1, captured_at=10.0)
+        older_depth = worker._cycle_timings(0.1, captured_at=11.0)
+        self.assertEqual(newer_depth["depth_age_ms"], 0.0)
+        self.assertAlmostEqual(older_depth["depth_age_ms"], 500.0)
+        self.assertEqual(newer_depth["detector_ms"], 3.0)
+        self.assertAlmostEqual(newer_depth["inference_ms"], 100.0)
 
     def test_pipeline_logs_inference_and_display_rows_for_the_same_frames(self):
         frames = [np.full((24, 32, 3), i, np.uint8) for i in range(1, 9)]
@@ -802,45 +826,37 @@ class TimingLogTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 log.close()
             rows = list(csv.DictReader(open(path, encoding="utf-8")))
-        inference = [r for r in rows if r["event"] == "inference"]
-        display = [r for r in rows if r["event"] == "display"]
-        self.assertTrue(inference and display)
-        self.assertEqual(inference[0]["pose_ms"], "4.0")
-        self.assertEqual(inference[0]["depth_ms"], "9.0")
-        for row in inference:
-            self.assertLessEqual(float(row["frame_arrival_s"]), float(row["inference_start_s"]))
-            self.assertLessEqual(float(row["inference_start_s"]), float(row["inference_end_s"]))
-        inferred_ids = {r["frame_id"] for r in inference}
-        for row in display:
-            self.assertIn(row["frame_id"], inferred_ids)
-            self.assertEqual(row["frame_id"], row["source_frame_id"])
-            self.assertEqual(float(row["overlay_offset_ms"]), 0.0)
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(row["overlay_offset_ms"], "0.0")   # synced
             self.assertGreaterEqual(float(row["frame_age_ms"]), 0.0)
-            self.assertTrue(row["rss_mb"])
-
-    def test_resource_monitor_is_throttled(self):
-        monitor = ResourceMonitor(interval_s=1.0)
-        first = monitor.sample(0.0)
-        self.assertIn("threads", first)
-        self.assertIn("rss_mb", first)
-        self.assertIs(monitor.sample(0.5), first)
-        self.assertIsNot(monitor.sample(1.5), first)
+            self.assertGreaterEqual(float(row["inference_ms"]), 0.0)
+            self.assertEqual(row["pose_ms"], "4.0")
+            self.assertEqual(row["depth_ms"], "9.0")
+            self.assertEqual(row["tracking_ms"], "1.0")
+        ids = [int(r["frame_id"]) for r in rows]
+        self.assertEqual(ids, sorted(ids))
 
     def test_output_paths(self):
-        self.assertIsNone(resolve_output_path(None, "timing", "logs", ".csv"))
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(telemetry, "APP_DIR", Path(folder)):
-                auto = resolve_output_path("auto", "timing", "logs", ".csv")
-                self.assertEqual(auto.parent, Path(folder) / "logs")
-                self.assertTrue(auto.parent.is_dir())
-                self.assertTrue(auto.name.startswith("timing_") and auto.suffix == ".csv")
-            explicit = resolve_output_path(str(Path(folder) / "sub" / "x.csv"), "t", "l", ".csv")
-            self.assertTrue(explicit.parent.is_dir())
+                path = output_path("timing", "logs", ".csv")
+            self.assertEqual(path.parent, Path(folder) / "logs")
+            self.assertTrue(path.parent.is_dir())
+            self.assertTrue(path.name.startswith("timing_") and path.suffix == ".csv")
 
-    def test_command_line_enables_diagnostics(self):
-        args = config.parse_cli(["--timing-log", "--record", "out.avi"])
-        self.assertEqual((args.timing_log, args.record), ("auto", "out.avi"))
-        self.assertIsNone(config.parse_cli([]).timing_log)
+    def test_diagnostics_are_opened_only_when_requested(self):
+        with patch.object(depth, "TIMING_LOG", False), patch.object(depth, "RECORD", False):
+            self.assertEqual(depth.open_diagnostics(), (None, None))
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            telemetry, "APP_DIR", Path(folder)
+        ), patch.object(depth, "TIMING_LOG", True), patch.object(depth, "RECORD", True), \
+                redirect_stdout(io.StringIO()):
+            log, recorder = depth.open_diagnostics()
+            self.assertTrue(log.path.parent.name == "logs")
+            self.assertTrue(recorder.path.parent.name == "recordings")
+            log.close()
+            recorder.close()
 
 
 # --------------------------------------------------------------------------
@@ -896,7 +912,7 @@ class RecorderTests(unittest.TestCase):
     def test_displayed_frames_are_sent_to_the_recorder(self):
         recorded = []
         recorder = SimpleNamespace(submit=lambda frame, t: recorded.append(frame))
-        stats = stream.DisplayStats(SimpleNamespace(received=0), SimpleNamespace(), None, "synced")
+        stats = stream.DisplayStats(SimpleNamespace(received=0))
         worker = SimpleNamespace(snapshot=lambda: ([], None, 0.0, 10.0, 5.0))
         frame = np.zeros((24, 32, 3), np.uint8)
         with patch("stream.cv2.getWindowImageRect", return_value=(0, 0, 32, 24)), patch(

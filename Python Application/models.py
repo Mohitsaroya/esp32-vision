@@ -1,6 +1,4 @@
-import hashlib
 import math
-import platform
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -156,79 +154,6 @@ def check_model_task(model, expected_tasks, path, role):
         f"'{path}' is a '{task}' model, but the {role} needs a "
         f"{' or '.join(sorted(expected_tasks))} model. Check the path in config.py."
     )
-
-
-def file_fingerprint(path, length=12) -> str:
-    """
-    Returns the start of a file's SHA-256 hash, to identify model versions.
-
-    Parameters:
-        path (str): File to hash.
-        length (int): Number of hex characters to return.
-
-    Returns:
-        str: Hash prefix, or "unavailable" if the file cannot be read.
-    """
-    digest = hashlib.sha256()
-    try:
-        with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-    except OSError:
-        return "unavailable"
-    return digest.hexdigest()[:length]
-
-
-def describe_model(role, path, model) -> str:
-    """
-    Builds one startup-manifest line for a loaded model.
-
-    Parameters:
-        role (str): What the model is used for.
-        path (str): Model path as written in config.py.
-        model (YOLO): The loaded model (after warm-up, for device info).
-
-    Returns:
-        str: Role, file, task, class count, size, hash and runtime device.
-    """
-    resolved = resolve_model_path(path)
-    try:
-        size = f"{Path(resolved).stat().st_size / 1e6:.1f} MB"
-    except OSError:
-        size = "size unknown"
-    names = getattr(model, "names", None) or {}
-    return (
-        f"  {role}: {path} | task={getattr(model, 'task', '?')} | "
-        f"classes={len(names)} | {size} | sha256={file_fingerprint(resolved)} | "
-        f"{describe_runtime(model)}"
-    )
-
-
-def describe_environment() -> list[str]:
-    """
-    Describes the Python, library and GPU versions in use.
-
-    Returns:
-        list[str]: Lines for the startup manifest.
-    """
-    import cv2
-    import torch
-    import ultralytics
-
-    lines = [
-        f"  Python {platform.python_version()} | torch {torch.__version__} | "
-        f"ultralytics {ultralytics.__version__} | opencv {cv2.__version__} | "
-        f"numpy {np.__version__}"
-    ]
-    if torch.cuda.is_available():
-        props = torch.cuda.get_device_properties(0)
-        lines.append(
-            f"  GPU: {props.name} | {props.total_memory / 2**30:.1f} GiB | "
-            f"CUDA {torch.version.cuda}"
-        )
-    else:
-        lines.append("  GPU: none (running on CPU)")
-    return lines
 
 
 def iou(a, b):
