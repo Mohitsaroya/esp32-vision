@@ -63,7 +63,9 @@ class ModelTests(unittest.TestCase):
         )
 
     def test_depth_smoother_matches_and_expires_tracks(self):
-        smoother = DepthSmoother(alpha=0.5, box_alpha=0.5, max_missed=1)
+        smoother = DepthSmoother(
+            alpha=0.5, box_alpha=0.5, max_missed=1, fast_alpha=None
+        )
         first = Detection((0, 0, 10, 10), "cup", 1, 0.8, depth=2.0)
         smoother.update([first])
 

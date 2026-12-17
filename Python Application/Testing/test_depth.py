@@ -46,7 +46,7 @@ class DepthMaskTests(unittest.TestCase):
                 np.ones((3, 3), dtype=bool),
             )
 
-    def test_depth_inference_uses_checkpoint_training_resolution(self):
+    def test_depth_inference_input_size_is_640_not_training_size_768(self):
         self.assertEqual(DEPTH_IMGSZ, 640)
 
 

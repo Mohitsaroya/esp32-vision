@@ -252,7 +252,9 @@ class MovementClassificationTests(unittest.TestCase):
         pose_model = FakeModel()
         segment_model = FakeModel(names={2: "person"})
         with patch("movement.YOLO", side_effect=[pose_model, segment_model]):
-            tracker = PoseMovementTracker("pose.pt", "segment.pt")
+            tracker = PoseMovementTracker(
+                "pose.pt", "segment.pt", depth_source="segmentation"
+            )
         self.assertEqual(tracker.person_class_id, 2)
         tracker.warmup()
         self.assertEqual(len(pose_model.predict_calls), 1)
@@ -269,7 +271,9 @@ class MovementClassificationTests(unittest.TestCase):
     def test_tracker_rejects_segmentation_model_without_person_class(self):
         with patch("movement.YOLO", side_effect=[FakeModel(), FakeModel(names={})]):
             with self.assertRaisesRegex(ValueError, "No 'person' class"):
-                PoseMovementTracker("pose.pt", "segment.pt")
+                PoseMovementTracker(
+                    "pose.pt", "segment.pt", depth_source="segmentation"
+                )
 
     def test_camera_transform_falls_back_when_tracking_is_unreliable(self):
         tracker = PoseMovementTracker.__new__(PoseMovementTracker)
@@ -384,9 +388,19 @@ class MovementClassificationTests(unittest.TestCase):
                 tracker.run(frame, depth)
             self.assertEqual(len(tracker.tracks[1]["history"]), 2)
 
+            # Changed in Phase 2: confirmed tracks now expire after
+            # TRACK_MAX_MISSED_S unseen (time-based, independent of frame
+            # rate) instead of after 10 missed frames. The 11 empty frames
+            # are therefore run 0.1 s apart, as they would be in real time.
             pose_model.result = SimpleNamespace(boxes=None, keypoints=None)
-            for _ in range(11):
-                tracker.run(frame, depth)
+            clock = {"t": __import__("time").perf_counter()}
+            with patch(
+                "movement.time",
+                SimpleNamespace(perf_counter=lambda: clock["t"]),
+            ):
+                for _ in range(11):
+                    clock["t"] += 0.1
+                    tracker.run(frame, depth)
         self.assertEqual(tracker.tracks, {})
 
     def test_tracker_handles_empty_or_invalid_pose_results(self):

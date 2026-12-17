@@ -35,6 +35,9 @@ class FakeServer:
     def setsockopt(self, *args):
         self.options.append(args)
 
+    def settimeout(self, value):
+        self.timeout = value
+
     def bind(self, address):
         self.address = address
 

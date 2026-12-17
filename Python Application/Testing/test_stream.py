@@ -112,7 +112,10 @@ class DetectionRenderingTests(unittest.TestCase):
         labels = [call.args[1] for call in put_text.call_args_list]
         self.assertIn("chair 80%", labels)
 
-    def test_person_labels_number_only_people_in_the_current_frame(self):
+    def test_person_labels_use_stable_track_ids(self):
+        # Changed in M1: labels previously numbered people by their position
+        # in the detection list ("P1/2"), which swapped between people when
+        # the detection order changed. They now show the track ID.
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
         detections = [
             Detection((5, 5, 40, 60), "person", 0, 0.9, "pose",
@@ -121,14 +124,14 @@ class DetectionRenderingTests(unittest.TestCase):
                       track_id=42, movement="locomotion"),
         ]
 
-        with patch("stream.cv2.putText") as put_text:
-            draw_detections(frame, detections)
+        for ordering in (detections, detections[::-1]):
+            with patch("stream.cv2.putText") as put_text:
+                draw_detections(frame, ordering)
+            labels = [call.args[1] for call in put_text.call_args_list]
+            self.assertTrue(any(label.startswith("P17 stationary") for label in labels))
+            self.assertTrue(any(label.startswith("P42 locomotion") for label in labels))
 
-        labels = [call.args[1] for call in put_text.call_args_list]
-        self.assertTrue(any(label.startswith("P1/2 stationary") for label in labels))
-        self.assertTrue(any(label.startswith("P2/2 locomotion") for label in labels))
-
-    def test_new_single_person_track_is_numbered_from_one(self):
+    def test_single_person_label_shows_its_track_id(self):
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
         detection = Detection(
             (5, 5, 40, 60), "person", 0, 0.9, "pose",
@@ -139,7 +142,7 @@ class DetectionRenderingTests(unittest.TestCase):
             draw_detections(frame, [detection])
 
         labels = [call.args[1] for call in put_text.call_args_list]
-        self.assertTrue(any(label.startswith("P1/1 indeterminate") for label in labels))
+        self.assertTrue(any(label.startswith("P99 indeterminate") for label in labels))
 
     def test_uses_ultralytics_pose_plot_for_keypoints_and_skeleton(self):
         class FakePoseResult:

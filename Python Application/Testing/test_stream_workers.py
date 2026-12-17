@@ -105,7 +105,7 @@ class FakeDepthEstimator:
     def depth_in_box(depth_map, box, shape, percentile):
         return 2.5
 
-    def run(self, frame):
+    def run(self, frame, captured_at=None):
         self.calls.append(frame)
 
 
@@ -116,8 +116,9 @@ class WorkerTests(unittest.TestCase):
             def __init__(self):
                 self.updated = None
 
-            def update(self, detections):
+            def update(self, detections, **timing):
                 self.updated = detections
+                self.timing = timing
 
         smoother = Smoother()
         detector = FakeDetector(
@@ -187,7 +188,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(estimator.calls, [frame])
 
         class FailingEstimator:
-            def run(self, frame):
+            def run(self, frame, captured_at=None):
                 raise RuntimeError("model failure")
 
         receiver = ScriptReceiver([frame])
@@ -330,7 +331,8 @@ class WorkerTests(unittest.TestCase):
             "stream.draw_hud"
         ) as hud, patch("builtins.print") as print_mock:
             stop, count = run_stream(
-                receiver, [detector], pose, depth, True, 99, "test"
+                receiver, [detector], pose, depth, True, 99, "test",
+                sync_overlay=False,
             )
         self.assertTrue(stop)
         self.assertEqual(count, 100)
@@ -367,7 +369,8 @@ class WorkerTests(unittest.TestCase):
             "stream.cv2.namedWindow"
         ), patch("stream.cv2.waitKey", return_value=ord("q")):
             stop, count = run_stream(
-                receiver, [], pose, depth, False, 4, "test"
+                receiver, [], pose, depth, False, 4, "test",
+                sync_overlay=False,
             )
         self.assertTrue(stop)
         self.assertEqual(count, 4)
@@ -392,7 +395,8 @@ class WorkerTests(unittest.TestCase):
             "stream.cv2.namedWindow"
         ):
             stop, count = run_stream(
-                receiver, [], FakePoseTracker(), FakeDepthEstimator(), False, 2, "test"
+                receiver, [], FakePoseTracker(), FakeDepthEstimator(), False, 2, "test",
+                sync_overlay=False,
             )
         self.assertFalse(stop)
         self.assertEqual(count, 2)
@@ -422,7 +426,8 @@ class WorkerTests(unittest.TestCase):
             "stream.cv2.imshow"
         ), patch("stream.cv2.waitKey", side_effect=[0, ord("q")]):
             stop, count = run_stream(
-                receiver, [], FakePoseTracker(), FakeDepthEstimator(), False, 0, "test"
+                receiver, [], FakePoseTracker(), FakeDepthEstimator(), False, 0, "test",
+                sync_overlay=False,
             )
         self.assertTrue(stop)
         self.assertEqual(count, 1)
@@ -441,7 +446,10 @@ class WorkerTests(unittest.TestCase):
         with patch("stream.cv2.putText") as put_text:
             stream.draw_detections(np.zeros((60, 60, 3), dtype=np.uint8), [detection])
         text = [call.args[1] for call in put_text.call_args_list]
-        self.assertIn("cup | D under 1 m | 12 px", text)
+        # Changed in Phase 2: the travelled-pixel count is no longer shown;
+        # the value itself is still computed (travel_px above).
+        self.assertIn("cup | D under 1 m", text)
+        self.assertFalse(any(" px" in label for label in text))
 
 
 class StreamUtilityTests(unittest.TestCase):
