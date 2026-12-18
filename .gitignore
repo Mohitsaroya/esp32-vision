@@ -42,3 +42,4 @@ ESP32 Firmware/main/local_config.h.example
 
 # Python application logs
 logs/
+recordings/

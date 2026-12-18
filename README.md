@@ -157,9 +157,12 @@ ignored by Git. ESP-IDF restores ignored build output and downloaded
   recommended)
 - Git
 - Included model weight files in the `Python Application` folder:
-  `depth_model.pt`, `pose_model.pt`, `segmentation_model_general.pt`, and
-  `365_objects_model.pt`
-- Additional model weights are included for experimentation.
+  `object_model.pt` (object detection, 365 classes), `pose_model.pt`, and
+  `depth_model.pt`. `segmentation_model_general.pt` is needed only if
+  `POSE_DEPTH_SOURCE` is set to `"segmentation"` in `config.py`.
+- Additional model weights are included for experimentation, among them the
+  custom face detector `face_model.pt` and fire and smoke detector
+  `fire_model.pt`.
 - A desktop session that can open an OpenCV video window
 - ESP32-CAM firmware for network streaming, or a connected webcam for webcam
   mode
@@ -227,8 +230,8 @@ does not require ESP32 hardware or firmware:
 python depth.py webcam
 ```
 
-This opens webcam index `0`. If you have more than one camera, change the
-`cv2.VideoCapture(0)` index in [`depth.py`](<Python Application/depth.py>).
+This opens webcam index `0`. If you have more than one camera, change
+`CAMERA_INDEX` in [`config.py`](<Python Application/config.py>).
 
 To use the ESP32-CAM instead, make sure the computer and camera are on the same
 local network. Start the Python receiver first:
@@ -255,20 +258,41 @@ Allow inbound TCP port `5001` through the computer's firewall on the private
 network. If the router changes the computer's address, update the firmware
 configuration again; a DHCP reservation can keep it stable.
 
-Power on or reset the ESP32-CAM after starting the Python receiver. The
-terminal should report the connection and a video window should open. Press
-`q` in the window to stop.
+Start the Python receiver, then power on or reset the ESP32-CAM. Until the
+camera connects, the video window shows a waiting screen with the address it
+is listening on. Once frames arrive, the terminal reports the connection and
+the live view starts. If the camera disconnects (for example after a Wi-Fi
+drop), the window returns to the waiting screen, and the stream resumes when
+the camera reconnects, without restarting the application. Press `q` in the
+window to stop, also while it is waiting.
 
-### Debug mode
+### Command-line options
 
-Pass the `debug` argument to display performance information in the video
-overlay and terminal. Without `webcam`, the application waits for an ESP32 TCP
-connection:
+Add any of these words after `python depth.py`, in any order and in any
+combination:
+
+| Word | Effect |
+|---|---|
+| `webcam` | Use the computer's camera instead of waiting for the ESP32-CAM |
+| `debug` | Show timing information in the video window and print periodic statistics in the terminal |
+| `record` | Save the annotated video as an MP4 file in `recordings/` |
+| `timelog` | Save one CSV row of timings per displayed frame in `logs/` |
+
+Without `webcam`, the application waits for an ESP32 TCP connection. For
+example:
 
 ```sh
 python depth.py debug
 python depth.py webcam debug
+python depth.py record timelog
 ```
+
+The `recordings/` and `logs/` folders are created inside the
+`Python Application` folder, and each run writes a new file named after the
+date and time, for example `logs/timing_20261217_173546.csv`. The recording's
+frame rate is `RECORD_FPS` in `config.py`.
+
+While the application runs, press `q` in the video window to stop it.
 
 ### Customize the application
 
@@ -278,10 +302,16 @@ The application is designed to be customized and extended. Start with
 - Add, remove, or switch object-detection weights in `MODELS`.
 - Tune each detector's confidence threshold (`conf`), input size (`imgsz`),
   class filter (`classes`), depth display (`show_depth`), confidence display
-  (`show_conf`), and inference frequency (`run_every`).
+  (`show_conf`), box and depth smoothing (`smooth_alpha`), and inference
+  frequency (`run_every`).
 - Change `DEPTH_MODEL_PATH`, `POSE_MODEL_PATH`, or
   `SEGMENTATION_MODEL_PATH` to select compatible model weights.
-- Adjust `HOST`, `PORT`, image sizes, depth rate, and movement thresholds.
+- Choose how a person's distance is measured with `POSE_DEPTH_SOURCE`:
+  `"keypoints"` (default) samples the depth map at the shoulders and hips;
+  `"segmentation"` uses a person mask from the segmentation model, which costs
+  an extra model run per frame.
+- Adjust `HOST`, `PORT`, `CAMERA_INDEX`, image sizes, the depth rate
+  (`DEPTH_MAX_FPS`), smoothing, tracking, and movement thresholds.
 
 For example, to try another Ultralytics object-detection checkpoint, put its
 `.pt` file in the `Python Application` folder and add an entry to `MODELS` in
@@ -289,15 +319,15 @@ For example, to try another Ultralytics object-detection checkpoint, put its
 
 ```python
 ModelConfig(
-    name="my_detector",
     path="my_detector.pt",
     conf=0.25,
     show_depth=True,
 )
 ```
 
-Keep the existing list brackets and commas when adding entries. `name` is the
-label shown in the overlay; Ultralytics reads the class names from the model.
+Keep the existing list brackets and commas when adding entries. The overlay
+labels each box with the class names that Ultralytics reads from the model.
+The included `face_model.pt` and `fire_model.pt` can be enabled the same way.
 Available standard Ultralytics checkpoints (such as `yolo26n.pt`) can be
 downloaded automatically on first use; custom weights must be trained or
 downloaded separately and placed where `path` points.
@@ -309,11 +339,14 @@ Other useful places to explore:
 - [`models.py`](<Python Application/models.py>) adapts object-detection and
   depth model results.
 - [`movement.py`](<Python Application/movement.py>) contains pose tracking,
-  segmentation matching, and movement classification.
+  person depth (from keypoints or segmentation), camera-motion compensation,
+  and movement classification.
 - [`stream.py`](<Python Application/stream.py>) runs inference and draws the
   on-screen overlay.
 - [`receiver.py`](<Python Application/receiver.py>) receives ESP32 frames or
   reads webcam frames.
+- [`telemetry.py`](<Python Application/telemetry.py>) writes the timing log
+  (`timelog`) and the video recording (`record`).
 
 The included detection, pose, segmentation, and depth weights have different
 tasks. A standard detection checkpoint can be added to `MODELS`, but replacing
@@ -348,15 +381,35 @@ absolute path to `Testing`, for example:
 python -m unittest discover -s "C:\path\to\depth\Python Application\Testing" -p "test_*.py"
 ```
 
-To verify the application's 100% statement-coverage requirement, install
-Coverage.py in the active environment and run these commands from the
-`Python Application` folder:
+The tests replace the models, network connections, and window mostly with
+stand-ins, so they check the application's logic without a camera or an
+ESP32.
 
-```powershell
+To measure statement coverage, install Coverage.py in the active environment
+and run these commands from the `Python Application` folder:
+
+```sh
 python -m pip install coverage
-python -m coverage run --rcfile=.coveragerc -m unittest discover -s Testing -p "test_*.py"
-python -m coverage report --rcfile=.coveragerc
+python -m coverage run -m unittest discover -s Testing -p "test_*.py"
+python -m coverage report --include="config.py,depth.py,models.py,movement.py,receiver.py,stream.py,telemetry.py"
 ```
 
-The coverage configuration limits measurement to the six application modules
-and fails the report if coverage drops below 100%.
+`--include` limits the report to the seven application modules. The 202 tests
+cover about 99 % of their statements.
+
+### Latency benchmark
+
+[`Testing/latency_benchmark.py`](<Python Application/Testing/latency_benchmark.py>)
+runs the real receiver, inference, depth, and display code against a simulated
+camera that moves people across the image at a known speed. It reports how far
+the overlay trails the video, how old a frame is when it is shown, and how far
+the drawn person boxes are from where the pose model finds the person on that
+frame. Run it from the `Python Application` folder:
+
+```sh
+python Testing/latency_benchmark.py . run1 [seconds] [camera_fps] [speed_px_s]
+```
+
+The defaults are 20 seconds, 15 frames per second, and 120 pixels per second.
+Set the environment variable `BENCH_SYNC=0` to measure the older display mode,
+in which the newest frame is shown with the latest available results.
