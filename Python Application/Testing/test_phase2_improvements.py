@@ -385,7 +385,7 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(frame[:, 250:].sum(), 0)  # nobody else drawn
 
     def test_skeleton_pixels_match_ultralytics_plot(self):
-        weights = APP_DIR / "pose_model.pt"
+        weights = config.MODEL_DIR / "pose_model.pt"
         if not weights.exists():
             self.skipTest("pose_model.pt not present")
         from ultralytics import YOLO

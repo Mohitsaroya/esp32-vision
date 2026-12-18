@@ -156,7 +156,7 @@ ignored by Git. ESP-IDF restores ignored build output and downloaded
 - Windows, Linux, or macOS computer; Python 3.10 or newer (Python 3.11
   recommended)
 - Git
-- Included model weight files in the `Python Application` folder:
+- Included model weight files in the `Python Application/weights` folder:
   `object_model.pt` (object detection, 365 classes), `pose_model.pt`, and
   `depth_model.pt`. `segmentation_model_general.pt` is needed only if
   `POSE_DEPTH_SOURCE` is set to `"segmentation"` in `config.py`.
@@ -220,8 +220,9 @@ when available and otherwise uses the CPU.
 
 ### Run the application
 
-Run these commands from the `Python Application` folder. This is important
-because the model paths in `config.py` are relative to the current directory.
+Run these commands from the `Python Application` folder. The application
+looks for its model files in `Python Application/weights/` (`MODEL_DIR` in
+`config.py`), so it also finds them when started from another folder.
 
 The application can use the computer's webcam as a video source. This mode
 does not require ESP32 hardware or firmware:
@@ -305,7 +306,8 @@ The application is designed to be customized and extended. Start with
   (`show_conf`), box and depth smoothing (`smooth_alpha`), and inference
   frequency (`run_every`).
 - Change `DEPTH_MODEL_PATH`, `POSE_MODEL_PATH`, or
-  `SEGMENTATION_MODEL_PATH` to select compatible model weights.
+  `SEGMENTATION_MODEL_PATH` to select compatible model weights. These are file
+  names in the `weights` folder; an absolute path also works.
 - Choose how a person's distance is measured with `POSE_DEPTH_SOURCE`:
   `"keypoints"` (default) samples the depth map at the shoulders and hips;
   `"segmentation"` uses a person mask from the segmentation model, which costs
@@ -314,8 +316,8 @@ The application is designed to be customized and extended. Start with
   (`DEPTH_MAX_FPS`), smoothing, tracking, and movement thresholds.
 
 For example, to try another Ultralytics object-detection checkpoint, put its
-`.pt` file in the `Python Application` folder and add an entry to `MODELS` in
-`config.py`:
+`.pt` file in the `Python Application/weights` folder and add an entry to
+`MODELS` in `config.py`, using just the file name as `path`:
 
 ```python
 ModelConfig(
@@ -329,8 +331,10 @@ Keep the existing list brackets and commas when adding entries. The overlay
 labels each box with the class names that Ultralytics reads from the model.
 The included `face_model.pt` and `fire_model.pt` can be enabled the same way.
 Available standard Ultralytics checkpoints (such as `yolo26n.pt`) can be
-downloaded automatically on first use; custom weights must be trained or
-downloaded separately and placed where `path` points.
+downloaded automatically on first use; Ultralytics saves them in the folder
+you start the application from, so move the file into `weights/` to keep all
+models together. Custom weights must be trained or downloaded separately and
+placed in `weights/`.
 
 Other useful places to explore:
 

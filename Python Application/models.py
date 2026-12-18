@@ -7,7 +7,6 @@ import numpy as np
 from ultralytics import YOLO
 
 from config import (
-    APP_DIR,
     BOX_SMOOTH_FAST_ALPHA,
     BOX_SMOOTH_SNAP_RATIO,
     DEPTH_IMGSZ,
@@ -17,6 +16,7 @@ from config import (
     DETECTION_BOX_SMOOTH_ALPHA,
     DISPLAY_CONF_THRESHOLD,
     DISPLAY_KEEP_CONF,
+    MODEL_DIR,
     DEVICE,
     KEYPOINT_DEPTH_MIN_POINTS,
     KEYPOINT_DEPTH_RADIUS,
@@ -76,22 +76,24 @@ class Detection:
 
 def resolve_model_path(path) -> str:
     """
-    Finds a model file relative to the working directory or the app folder.
+    Finds a model file in the weights folder.
 
-    Lets depth.py be started from any directory: a relative path that does not
-    exist in the working directory is looked up next to the application files.
+    Model paths in config.py are file names in MODEL_DIR
+    (Python Application/weights/), so depth.py can be started from any
+    directory. An absolute path, or a relative path that exists from the
+    working directory, is used as given.
 
     Parameters:
         path (str | Path): Model path as written in config.py.
 
     Returns:
-        str: The path that exists, or the original path if neither exists.
+        str: The path that exists, or the original path if none exists.
     """
     candidate = Path(path)
     if candidate.is_absolute() or candidate.exists():
         return str(path)
-    in_app = APP_DIR / candidate
-    return str(in_app) if in_app.exists() else str(path)
+    in_weights = MODEL_DIR / candidate
+    return str(in_weights) if in_weights.exists() else str(path)
 
 
 def load_model(path, role, expected_tasks, loader=None):
@@ -119,11 +121,11 @@ def load_model(path, role, expected_tasks, loader=None):
     try:
         model = (loader or YOLO)(resolved)
     except FileNotFoundError as error:
-        available = sorted(p.name for p in APP_DIR.glob("*.pt"))
+        available = sorted(p.name for p in MODEL_DIR.glob("*.pt"))
         raise FileNotFoundError(
-            f"The {role} file '{path}' was not found in the working directory "
-            f"or in {APP_DIR}. Model files there: {', '.join(available) or 'none'}."
-            " Check the path in config.py."
+            f"The {role} file '{path}' was not found in {MODEL_DIR} "
+            f"or the working directory. Model files in {MODEL_DIR}: "
+            f"{', '.join(available) or 'none'}. Check the path in config.py."
         ) from error
     check_model_task(model, expected_tasks, path, role)
     return model

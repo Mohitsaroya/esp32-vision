@@ -79,21 +79,45 @@ class ModelValidationTests(unittest.TestCase):
         self.assertIn("object detector file 'no_such_model.pt' was not found", message)
         self.assertIn("config.py", message)
 
-    def test_relative_model_paths_resolve_from_any_working_directory(self):
+    def test_model_file_names_resolve_to_the_weights_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "weights.pt").write_bytes(b"x")
-            with patch("models.APP_DIR", Path(folder)):
+            with patch("models.MODEL_DIR", Path(folder)):
                 self.assertEqual(resolve_model_path("weights.pt"), str(Path(folder) / "weights.pt"))
                 self.assertEqual(resolve_model_path("absent.pt"), "absent.pt")
             absolute = str(Path(folder) / "weights.pt")
             self.assertEqual(resolve_model_path(absolute), absolute)
 
+    def test_missing_model_error_lists_the_weights_folder(self):
+        def loader(path):
+            raise FileNotFoundError(path)
+
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "present.pt").write_bytes(b"x")
+            with patch("models.MODEL_DIR", Path(folder)):
+                with self.assertRaises(FileNotFoundError) as caught:
+                    load_model("absent.pt", "depth model", models.DEPTH_TASKS, loader)
+        message = str(caught.exception)
+        self.assertIn(str(Path(folder)), message)
+        self.assertIn("present.pt", message)
+
+    def test_configured_models_are_in_the_weights_folder(self):
+        if not config.MODEL_DIR.is_dir():
+            self.skipTest("weights folder not present")
+        names = [config.DEPTH_MODEL_PATH, config.POSE_MODEL_PATH]
+        names += [cfg.path for cfg in config.MODELS]
+        if config.POSE_DEPTH_SOURCE == "segmentation":
+            names.append(config.SEGMENTATION_MODEL_PATH)
+        for name in names:
+            with self.subTest(model=name):
+                self.assertTrue((config.MODEL_DIR / name).is_file())
+
     def test_real_pose_weights_in_the_depth_slot_fail_at_startup(self):
-        if not (APP_DIR / "pose_model.pt").exists():
+        if not (config.MODEL_DIR / "pose_model.pt").exists():
             self.skipTest("pose_model.pt not present")
         with redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, "'pose' model"):
-                models.DepthEstimator(str(APP_DIR / "pose_model.pt"), 640)
+                models.DepthEstimator(str(config.MODEL_DIR / "pose_model.pt"), 640)
 
     def test_report_runtime_prints_device_per_loaded_model(self):
         backend = SimpleNamespace(fp16=True, parameters=lambda: iter([]))

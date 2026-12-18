@@ -6,6 +6,8 @@ import torch
 
 
 APP_DIR = Path(__file__).resolve().parent
+# Model weight files (.pt). The model paths below are file names in this folder.
+MODEL_DIR = APP_DIR / "weights"
 WINDOW_NAME = "Camera | Detection + Depth"
 HOST = "0.0.0.0"
 PORT = 5001
@@ -113,6 +115,7 @@ class ModelConfig:
     run_every: int = 2
 
 
+# File names in MODEL_DIR (Python Application/weights/).
 DEPTH_MODEL_PATH = "depth_model.pt"
 POSE_MODEL_PATH = "pose_model.pt"
 SEGMENTATION_MODEL_PATH = "segmentation_model_general.pt"
